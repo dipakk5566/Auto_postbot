@@ -24,6 +24,17 @@ PENDING_POSTS = {}
 DRAFT_BATCH = {}
 
 
+def make_button(text: str, url: str = None, callback_data: str = None, style: str = None):
+    try:
+        if url:
+            return InlineKeyboardButton(text=text, url=url, style=style)
+        return InlineKeyboardButton(text=text, callback_data=callback_data, style=style)
+    except TypeError:
+        if url:
+            return InlineKeyboardButton(text=text, url=url)
+        return InlineKeyboardButton(text=text, callback_data=callback_data)
+
+
 def extract_movie_details(raw_text: str):
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
     links_with_labels = []
@@ -150,17 +161,17 @@ async def fetch_tmdb_data(title: str, year: str = None):
 
 
 def build_channel_markup(links):
-    # Row 1: Side-by-side quality buttons (Blue badge)
+    # Row 1: Side-by-side quality buttons (Blue colour: style="primary")
     quality_row = [
-        InlineKeyboardButton(text=f"🔵 {label}", url=url)
+        make_button(text=f"📥 {label}", url=url, style="primary")
         for label, url in links
     ]
     rows = [quality_row]
 
-    # Row 2: How to Open button (Green badge)
+    # Row 2: How to Open button (Green colour: style="success")
     if HOW_TO_OPEN_URL and HOW_TO_OPEN_URL.startswith("http") and "your_channel" not in HOW_TO_OPEN_URL:
         rows.append([
-            InlineKeyboardButton(text="🟢 How to Open / Download", url=HOW_TO_OPEN_URL)
+            make_button(text="📖 How to Open / Download", url=HOW_TO_OPEN_URL, style="success")
         ])
 
     return InlineKeyboardMarkup(rows)
@@ -198,8 +209,8 @@ async def build_and_send_preview(client, message, combined_text: str, fallback_p
 
     preview_rows = list(channel_markup.inline_keyboard)
     preview_rows.append([
-        InlineKeyboardButton(text="✅ Post to Channel", callback_data="confirm_post"),
-        InlineKeyboardButton(text="❌ Cancel", callback_data="cancel_post")
+        make_button(text="✅ Post to Channel", callback_data="confirm_post", style="success"),
+        make_button(text="❌ Cancel", callback_data="cancel_post", style="danger")
     ])
     preview_markup = InlineKeyboardMarkup(preview_rows)
 
