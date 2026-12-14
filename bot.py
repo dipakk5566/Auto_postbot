@@ -1,11 +1,11 @@
 import os
 import re
 import io
+import json
 import asyncio
 import aiohttp
 from aiohttp import web
 from pyrogram import Client, filters
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 # Render Environment Variables
 API_ID = int(os.environ.get("API_ID"))
@@ -15,7 +15,7 @@ TMDB_API_KEY = os.environ.get("TMDB_API_KEY")
 CHANNEL_ID = int(os.environ.get("CHANNEL_ID"))
 ADMIN_ID = int(os.environ.get("ADMIN_ID"))
 
-# 👇 Yahan apna real "How to Open" post/video link paste karein:
+# 👇 Aapka real "How to Open" post/video link:
 HOW_TO_OPEN_URL = "https://t.me/movies4u_backup/1673"
 
 app = Client("auto_poster_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
@@ -24,15 +24,21 @@ PENDING_POSTS = {}
 DRAFT_BATCH = {}
 
 
-def make_button(text: str, url: str = None, callback_data: str = None, style: str = None):
-    try:
-        if url:
-            return InlineKeyboardButton(text=text, url=url, style=style)
-        return InlineKeyboardButton(text=text, callback_data=callback_data, style=style)
-    except TypeError:
-        if url:
-            return InlineKeyboardButton(text=text, url=url)
-        return InlineKeyboardButton(text=text, callback_data=callback_data)
+async def tg_bot_api(method: str, payload: dict = None, photo_bytes: io.BytesIO = None):
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
+    async with aiohttp.ClientSession() as session:
+        if photo_bytes:
+            form = aiohttp.FormData()
+            for k, v in payload.items():
+                if v is not None:
+                    form.add_field(k, json.dumps(v) if isinstance(v, (dict, list)) else str(v))
+            photo_bytes.seek(0)
+            form.add_field("photo", photo_bytes, filename="poster.jpg", content_type="image/jpeg")
+            async with session.post(url, data=form) as resp:
+                return await resp.json()
+        else:
+            async with session.post(url, json=payload) as resp:
+                return await resp.json()
 
 
 def extract_movie_details(raw_text: str):
@@ -55,7 +61,6 @@ def extract_movie_details(raw_text: str):
         q_match = re.search(r'\b(480p|720p|1080p|2160p|4k)\b', context_line, flags=re.IGNORECASE)
         label = q_match.group(1).upper() if q_match else (f"Link {idx + 1}" if len(all_urls) > 1 else "Watch / Download")
 
-        # Duplicate quality button avoid karna
         if label not in seen_labels:
             seen_labels.add(label)
             links_with_labels.append((label, link))
@@ -160,21 +165,25 @@ async def fetch_tmdb_data(title: str, year: str = None):
             }
 
 
-def build_channel_markup(links):
-    # Row 1: Side-by-side quality buttons (Blue colour: style="primary")
+def esc_html(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def build_channel_keyboard(links):
+    # Row 1: Quality buttons (Blue: style="primary")
     quality_row = [
-        make_button(text=f"📥 {label}", url=url, style="primary")
+        {"text": f"📥 {label}", "url": url, "style": "primary"}
         for label, url in links
     ]
     rows = [quality_row]
 
-    # Row 2: How to Open button (Green colour: style="success")
+    # Row 2: How to Open button (Green: style="success")
     if HOW_TO_OPEN_URL and HOW_TO_OPEN_URL.startswith("http") and "your_channel" not in HOW_TO_OPEN_URL:
         rows.append([
-            make_button(text="📖 How to Open / Download", url=HOW_TO_OPEN_URL, style="success")
+            {"text": "📖 How to Open / Download", "url": HOW_TO_OPEN_URL, "style": "success"}
         ])
 
-    return InlineKeyboardMarkup(rows)
+    return {"inline_keyboard": rows}
 
 
 async def build_and_send_preview(client, message, combined_text: str, fallback_photo_id: str = None):
@@ -189,54 +198,61 @@ async def build_and_send_preview(client, message, combined_text: str, fallback_p
 
     if tmdb:
         caption = (
-            f"🎬 **{tmdb['title']} ({tmdb['year']})**\n"
-            f"⭐ **Rating:** `{tmdb['rating']}/10`\n"
-            f"🔊 **Audio:** `{info['audio']}`\n"
-            f"🎞 **Quality:** `{info['quality']}`\n\n"
-            f"📝 **Story:** __{tmdb['overview']}__\n\n"
-            f"👇 **Select Quality to Watch / Download:**"
+            f"🎬 <b>{esc_html(tmdb['title'])} ({esc_html(str(tmdb['year']))})</b>\n"
+            f"⭐ <b>Rating:</b> <code>{tmdb['rating']}/10</code>\n"
+            f"🔊 <b>Audio:</b> <code>{esc_html(info['audio'])}</code>\n"
+            f"🎞 <b>Quality:</b> <code>{esc_html(info['quality'])}</code>\n\n"
+            f"📝 <b>Story:</b> <i>{esc_html(tmdb['overview'])}</i>\n\n"
+            f"👇 <b>Select Quality to Watch / Download:</b>"
         )
         poster_bytes = await download_image(tmdb["poster_url"])
     else:
         caption = (
-            f"🎬 **{info['title'].title()}**\n"
-            f"🔊 **Audio:** `{info['audio']}`\n"
-            f"🎞 **Quality:** `{info['quality']}`\n\n"
-            f"👇 **Select Quality to Watch / Download:**"
+            f"🎬 <b>{esc_html(info['title'].title())}</b>\n"
+            f"🔊 <b>Audio:</b> <code>{esc_html(info['audio'])}</code>\n"
+            f"🎞 <b>Quality:</b> <code>{esc_html(info['quality'])}</code>\n\n"
+            f"👇 <b>Select Quality to Watch / Download:</b>"
         )
 
-    channel_markup = build_channel_markup(info["links"])
+    channel_kb = build_channel_keyboard(info["links"])
+    preview_kb = {
+        "inline_keyboard": channel_kb["inline_keyboard"] + [[
+            {"text": "✅ Post to Channel", "callback_data": "confirm_post", "style": "success"},
+            {"text": "❌ Cancel", "callback_data": "cancel_post", "style": "danger"}
+        ]]
+    }
 
-    preview_rows = list(channel_markup.inline_keyboard)
-    preview_rows.append([
-        make_button(text="✅ Post to Channel", callback_data="confirm_post", style="success"),
-        make_button(text="❌ Cancel", callback_data="cancel_post", style="danger")
-    ])
-    preview_markup = InlineKeyboardMarkup(preview_rows)
-
-    photo_to_send = poster_bytes if poster_bytes else fallback_photo_id
-
-    if photo_to_send:
-        sent = await client.send_photo(
-            chat_id=message.chat.id,
-            photo=photo_to_send,
-            caption=caption,
-            reply_markup=preview_markup
-        )
-        saved_photo_id = sent.photo.file_id if sent.photo else fallback_photo_id
+    saved_file_id = fallback_photo_id
+    if poster_bytes:
+        res = await tg_bot_api("sendPhoto", {
+            "chat_id": message.chat.id,
+            "caption": caption,
+            "parse_mode": "HTML",
+            "reply_markup": preview_kb
+        }, photo_bytes=poster_bytes)
+        if res.get("ok"):
+            saved_file_id = res["result"]["photo"][-1]["file_id"]
+    elif fallback_photo_id:
+        await tg_bot_api("sendPhoto", {
+            "chat_id": message.chat.id,
+            "photo": fallback_photo_id,
+            "caption": caption,
+            "parse_mode": "HTML",
+            "reply_markup": preview_kb
+        })
     else:
-        await client.send_message(
-            chat_id=message.chat.id,
-            text=caption,
-            reply_markup=preview_markup,
-            disable_web_page_preview=True
-        )
-        saved_photo_id = None
+        await tg_bot_api("sendMessage", {
+            "chat_id": message.chat.id,
+            "text": caption,
+            "parse_mode": "HTML",
+            "reply_markup": preview_kb,
+            "disable_web_page_preview": True
+        })
 
     PENDING_POSTS[ADMIN_ID] = {
-        "photo_id": saved_photo_id,
+        "photo_id": saved_file_id,
         "caption": caption,
-        "markup": channel_markup,
+        "kb": channel_kb,
         "title": tmdb["title"] if tmdb else info["title"]
     }
     await status_msg.delete()
@@ -297,27 +313,34 @@ async def handle_callbacks(client, callback_query):
         if not post:
             return await callback_query.answer("⚠️ Preview expire ho gaya hai, dobara forward karein.", show_alert=True)
 
-        try:
-            if post["photo_id"]:
-                await client.send_photo(
-                    chat_id=CHANNEL_ID,
-                    photo=post["photo_id"],
-                    caption=post["caption"],
-                    reply_markup=post["markup"]
-                )
-            else:
-                await client.send_message(
-                    chat_id=CHANNEL_ID,
-                    text=post["caption"],
-                    reply_markup=post["markup"],
-                    disable_web_page_preview=True
-                )
-            await callback_query.message.edit_reply_markup(reply_markup=post["markup"])
+        if post["photo_id"]:
+            res = await tg_bot_api("sendPhoto", {
+                "chat_id": CHANNEL_ID,
+                "photo": post["photo_id"],
+                "caption": post["caption"],
+                "parse_mode": "HTML",
+                "reply_markup": post["kb"]
+            })
+        else:
+            res = await tg_bot_api("sendMessage", {
+                "chat_id": CHANNEL_ID,
+                "text": post["caption"],
+                "parse_mode": "HTML",
+                "reply_markup": post["kb"],
+                "disable_web_page_preview": True
+            })
+
+        if res.get("ok"):
+            await tg_bot_api("editMessageReplyMarkup", {
+                "chat_id": callback_query.message.chat.id,
+                "message_id": callback_query.message.id,
+                "reply_markup": post["kb"]
+            })
             await callback_query.answer("✅ Channel me post ho gaya!", show_alert=False)
             await callback_query.message.reply_text(f"✅ **Channel me publish ho gaya:** `{post['title']}`")
-        except Exception as e:
+        else:
             await callback_query.answer("❌ Error aaya!", show_alert=True)
-            await callback_query.message.reply_text(f"❌ **Channel me post karne me error:** `{e}`")
+            await callback_query.message.reply_text(f"❌ **Channel me post karne me error:** `{res.get('description')}`")
 
 
 async def health_check(request):
