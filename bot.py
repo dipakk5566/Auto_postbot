@@ -19,7 +19,7 @@ ADMIN_ID = int(os.environ.get("ADMIN_ID"))
 HOW_TO_OPEN_URL = "https://t.me/movies4u_backup/1673"
 
 # 👇 Optional: Agar post ke neeche apna @username box dikhana ho toh yahan daalein, warna "" khali chhod dein:
-CHANNEL_TAG = ""
+CHANNEL_TAG = "@movies_4uz"
 
 app = Client("auto_poster_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
