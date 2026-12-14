@@ -1,5 +1,7 @@
 import os
 import re
+import io
+import asyncio
 import aiohttp
 from aiohttp import web
 from pyrogram import Client, filters
@@ -17,27 +19,38 @@ app = Client("auto_poster_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_
 
 
 def extract_movie_info(text: str):
-    # URL nikalna
     url_match = re.search(r'(https?://\S+)', text)
     link = url_match.group(1) if url_match else None
 
-    # URL hatakar movie name saaf karna
     clean_text = re.sub(r'https?://\S+', '', text)
-    # Extension aur quality tags hatana
     clean_text = re.sub(r'\.(mkv|mp4|avi|webm)', '', clean_text, flags=re.IGNORECASE)
     clean_text = re.sub(r'[\.\_\-\(\)\[\]]+', ' ', clean_text)
 
-    # Year pakadna (e.g., 2024, 2026)
     year_match = re.search(r'\b(19\d{2}|20\d{2})\b', clean_text)
     year = year_match.group(1) if year_match else None
 
-    # Year ke baad ka extra kachra (480p, 720p, Hindi, etc.) hatana
     if year:
         title = clean_text.split(year)[0].strip()
     else:
         title = re.split(r'\b(480p|720p|1080p|2160p|4k|hindi|dubbed|web|hdrip|cam)\b', clean_text, flags=re.IGNORECASE)[0].strip()
 
     return title, year, link
+
+
+async def download_image(url: str):
+    if not url:
+        return None
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, timeout=15) as resp:
+                if resp.status == 200:
+                    data = await resp.read()
+                    photo_bytes = io.BytesIO(data)
+                    photo_bytes.name = "poster.jpg"
+                    return photo_bytes
+    except Exception:
+        return None
+    return None
 
 
 async def fetch_tmdb_data(title: str, year: str = None):
@@ -56,7 +69,6 @@ async def fetch_tmdb_data(title: str, year: str = None):
             if not results:
                 return None
 
-            # Agar year match mile toh usko priority dein
             chosen = results[0]
             if year:
                 for item in results:
@@ -66,7 +78,7 @@ async def fetch_tmdb_data(title: str, year: str = None):
                         break
 
             poster_path = chosen.get("poster_path")
-            poster_url = f"https://image.tmdb.org/t/p/w786{poster_path}" if poster_path else None
+            poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path else None
             movie_title = chosen.get("title") or chosen.get("name") or title
             release_date = chosen.get("release_date") or chosen.get("first_air_date") or year or "N/A"
             rating = round(chosen.get("vote_average", 0), 1)
@@ -79,7 +91,7 @@ async def fetch_tmdb_data(title: str, year: str = None):
                 "year": release_date[:4] if len(release_date) >= 4 else release_date,
                 "rating": rating,
                 "overview": overview,
-                "poster": poster_url
+                "poster_url": poster_url
             }
 
 
@@ -101,6 +113,7 @@ async def handle_post(client, message):
         return await status_msg.edit_text("❌ Message me koi valid link nahi mila.")
 
     tmdb = await fetch_tmdb_data(title, year)
+    poster_file = None
 
     if tmdb:
         caption = (
@@ -109,23 +122,26 @@ async def handle_post(client, message):
             f"📝 **Story:** _{tmdb['overview']}_\n\n"
             f"📥 **Watch / Download Now 👇**"
         )
-        poster = tmdb["poster"]
+        poster_file = await download_image(tmdb["poster_url"])
     else:
         caption = (
             f"🎬 **{title.title()}**\n\n"
             f"📥 **Watch / Download Now 👇**"
         )
-        poster = None
+
+    # Fallback: Agar TMDB poster download na ho aur original message me photo ho
+    if not poster_file and message.photo:
+        poster_file = message.photo.file_id
 
     buttons = InlineKeyboardMarkup([
         [InlineKeyboardButton("▶️ Watch / Download Link", url=link)]
     ])
 
     try:
-        if poster:
+        if poster_file:
             await client.send_photo(
                 chat_id=CHANNEL_ID,
-                photo=poster,
+                photo=poster_file,
                 caption=caption,
                 reply_markup=buttons
             )
@@ -141,7 +157,7 @@ async def handle_post(client, message):
         await status_msg.edit_text(f"❌ **Channel me post karne me error:** `{e}`")
 
 
-# Hugging Face Spaces Health Check Server
+# Health Check Server
 async def health_check(request):
     return web.Response(text="Auto-Poster Bot is Running!")
 
@@ -160,5 +176,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    import asyncio
     asyncio.run(main())
