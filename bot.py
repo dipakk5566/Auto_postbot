@@ -1,14 +1,13 @@
 import os
 import re
 import io
-import inspect
 import asyncio
 import aiohttp
 from aiohttp import web
 from pyrogram import Client, filters
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-# Render Environment Variables (Pehle se set hain)
+# Render Environment Variables
 API_ID = int(os.environ.get("API_ID"))
 API_HASH = os.environ.get("API_HASH")
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
@@ -16,31 +15,19 @@ TMDB_API_KEY = os.environ.get("TMDB_API_KEY")
 CHANNEL_ID = int(os.environ.get("CHANNEL_ID"))
 ADMIN_ID = int(os.environ.get("ADMIN_ID"))
 
-# 👇 Yahan apna "How to Open" post/video ka link paste karein:
-HOW_TO_OPEN_URL = "https://t.me/your_channel/12"
+# 👇 Yahan apna real "How to Open" post/video link paste karein:
+HOW_TO_OPEN_URL = "https://t.me/movies4u_backup/1673"
 
 app = Client("auto_poster_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
 PENDING_POSTS = {}
 DRAFT_BATCH = {}
 
-SUPPORTS_BTN_STYLE = "style" in inspect.signature(InlineKeyboardButton.__init__).parameters
-
-
-def make_button(text: str, url: str = None, callback_data: str = None, style: str = None):
-    kwargs = {"text": text}
-    if url:
-        kwargs["url"] = url
-    if callback_data:
-        kwargs["callback_data"] = callback_data
-    if style and SUPPORTS_BTN_STYLE:
-        kwargs["style"] = style
-    return InlineKeyboardButton(**kwargs)
-
 
 def extract_movie_details(raw_text: str):
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
     links_with_labels = []
+    seen_labels = set()
     title_source = ""
 
     all_urls = re.findall(r'(https?://\S+)', raw_text)
@@ -56,7 +43,11 @@ def extract_movie_details(raw_text: str):
 
         q_match = re.search(r'\b(480p|720p|1080p|2160p|4k)\b', context_line, flags=re.IGNORECASE)
         label = q_match.group(1).upper() if q_match else (f"Link {idx + 1}" if len(all_urls) > 1 else "Watch / Download")
-        links_with_labels.append((label, link))
+
+        # Duplicate quality button avoid karna
+        if label not in seen_labels:
+            seen_labels.add(label)
+            links_with_labels.append((label, link))
 
     if not title_source:
         title_source = raw_text
@@ -159,15 +150,17 @@ async def fetch_tmdb_data(title: str, year: str = None):
 
 
 def build_channel_markup(links):
+    # Row 1: Side-by-side quality buttons (Blue badge)
     quality_row = [
-        make_button(text=f"📥 {label}", url=url, style="primary")
+        InlineKeyboardButton(text=f"🔵 {label}", url=url)
         for label, url in links
     ]
     rows = [quality_row]
 
-    if HOW_TO_OPEN_URL and "your_channel" not in HOW_TO_OPEN_URL:
+    # Row 2: How to Open button (Green badge)
+    if HOW_TO_OPEN_URL and HOW_TO_OPEN_URL.startswith("http") and "your_channel" not in HOW_TO_OPEN_URL:
         rows.append([
-            make_button(text="📖 How to Open / Download", url=HOW_TO_OPEN_URL, style="success")
+            InlineKeyboardButton(text="🟢 How to Open / Download", url=HOW_TO_OPEN_URL)
         ])
 
     return InlineKeyboardMarkup(rows)
@@ -205,8 +198,8 @@ async def build_and_send_preview(client, message, combined_text: str, fallback_p
 
     preview_rows = list(channel_markup.inline_keyboard)
     preview_rows.append([
-        make_button(text="✅ Post to Channel", callback_data="confirm_post", style="success"),
-        make_button(text="❌ Cancel", callback_data="cancel_post", style="danger")
+        InlineKeyboardButton(text="✅ Post to Channel", callback_data="confirm_post"),
+        InlineKeyboardButton(text="❌ Cancel", callback_data="cancel_post")
     ])
     preview_markup = InlineKeyboardMarkup(preview_rows)
 
