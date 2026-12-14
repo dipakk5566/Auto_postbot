@@ -18,10 +18,22 @@ ADMIN_ID = int(os.environ.get("ADMIN_ID"))
 # 👇 Aapka real "How to Open" post/video link:
 HOW_TO_OPEN_URL = "https://t.me/movies4u_backup/1673"
 
+# 👇 Optional: Agar post ke neeche apna @username box dikhana ho toh yahan daalein, warna "" khali chhod dein:
+CHANNEL_TAG = ""
+
 app = Client("auto_poster_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
 PENDING_POSTS = {}
 DRAFT_BATCH = {}
+
+TMDB_GENRES = {
+    28: "Action", 12: "Adventure", 16: "Animation", 35: "Comedy",
+    80: "Crime", 99: "Documentary", 18: "Drama", 10751: "Family",
+    14: "Fantasy", 36: "History", 27: "Horror", 10402: "Music",
+    9648: "Mystery", 10749: "Romance", 878: "Sci-Fi", 10770: "TV Movie",
+    53: "Thriller", 10752: "War", 37: "Western", 10759: "Action & Adventure",
+    10765: "Sci-Fi & Fantasy"
+}
 
 
 async def tg_bot_api(method: str, payload: dict = None, photo_bytes: io.BytesIO = None):
@@ -59,7 +71,7 @@ def extract_movie_details(raw_text: str):
                 break
 
         q_match = re.search(r'\b(480p|720p|1080p|2160p|4k)\b', context_line, flags=re.IGNORECASE)
-        label = q_match.group(1).upper() if q_match else (f"Link {idx + 1}" if len(all_urls) > 1 else "Watch / Download")
+        label = q_match.group(1).upper() if q_match else (f"Link {idx + 1}" if len(all_urls) > 1 else "Download")
 
         if label not in seen_labels:
             seen_labels.add(label)
@@ -92,7 +104,7 @@ def extract_movie_details(raw_text: str):
     for lang in ["Hindi", "English", "Tamil", "Telugu", "Malayalam", "Kannada", "Bengali", "Korean", "Japanese"]:
         if re.search(rf'\b{lang}\b', raw_text, re.IGNORECASE):
             audio_tags.append(lang)
-    audio_str = " + ".join(dict.fromkeys(audio_tags)) if audio_tags else "Original"
+    audio_str = ", ".join(dict.fromkeys(audio_tags)) if audio_tags else "Original"
 
     qualities = re.findall(r'\b(480p|720p|1080p|2160p|4k)\b', raw_text, flags=re.IGNORECASE)
     unique_qualities = list(dict.fromkeys([q.upper() if q.lower() == "4k" else q.lower() for q in qualities]))
@@ -152,15 +164,16 @@ async def fetch_tmdb_data(title: str, year: str = None):
             movie_title = chosen.get("title") or chosen.get("name") or title
             release_date = chosen.get("release_date") or chosen.get("first_air_date") or year or "N/A"
             rating = round(chosen.get("vote_average", 0), 1)
-            overview = chosen.get("overview", "")
-            if len(overview) > 220:
-                overview = overview[:217] + "..."
+
+            genre_ids = chosen.get("genre_ids", [])
+            genres = [TMDB_GENRES[gid] for gid in genre_ids if gid in TMDB_GENRES]
+            genre_str = ", ".join(genres[:3]) if genres else "Movie / Series"
 
             return {
                 "title": movie_title,
                 "year": release_date[:4] if len(release_date) >= 4 else release_date,
                 "rating": rating,
-                "overview": overview,
+                "genres": genre_str,
                 "poster_url": poster_url
             }
 
@@ -172,7 +185,7 @@ def esc_html(text: str) -> str:
 def build_channel_keyboard(links):
     # Row 1: Quality buttons (Blue: style="primary")
     quality_row = [
-        {"text": f"📥 {label}", "url": url, "style": "primary"}
+        {"text": f"✦ {label} ✦", "url": url, "style": "success"}
         for label, url in links
     ]
     rows = [quality_row]
@@ -180,7 +193,7 @@ def build_channel_keyboard(links):
     # Row 2: How to Open button (Green: style="success")
     if HOW_TO_OPEN_URL and HOW_TO_OPEN_URL.startswith("http") and "your_channel" not in HOW_TO_OPEN_URL:
         rows.append([
-            {"text": "📖 How to Open / Download", "url": HOW_TO_OPEN_URL, "style": "success"}
+            {"text": "✦ How To Open / Download ✦", "url": HOW_TO_OPEN_URL, "style": "primary"}
         ])
 
     return {"inline_keyboard": rows}
@@ -195,24 +208,30 @@ async def build_and_send_preview(client, message, combined_text: str, fallback_p
 
     tmdb = await fetch_tmdb_data(info["title"], info["year"])
     poster_bytes = None
+    divider = "••••••••••••••••••••••••••••••"
 
     if tmdb:
         caption = (
-            f"🎬 <b>{esc_html(tmdb['title'])} ({esc_html(str(tmdb['year']))})</b>\n"
-            f"⭐ <b>Rating:</b> <code>{tmdb['rating']}/10</code>\n"
-            f"🔊 <b>Audio:</b> <code>{esc_html(info['audio'])}</code>\n"
-            f"🎞 <b>Quality:</b> <code>{esc_html(info['quality'])}</code>\n\n"
-            f"📝 <b>Story:</b> <i>{esc_html(tmdb['overview'])}</i>\n\n"
-            f"👇 <b>Select Quality to Watch / Download:</b>"
+            f"⦿ <b>{esc_html(tmdb['title'])} ({esc_html(str(tmdb['year']))})</b>\n"
+            f"<code>{divider}</code>\n"
+            f"🔊 <b>Audio :</b> {esc_html(info['audio'])}\n"
+            f"✨ <b>Quality :</b> {esc_html(info['quality'])}\n"
+            f"🎞 <b>Genres :</b> {esc_html(tmdb['genres'])}\n"
+            f"🏆 <b>Rating :</b> {tmdb['rating']}\n"
+            f"<code>{divider}</code>"
         )
         poster_bytes = await download_image(tmdb["poster_url"])
     else:
         caption = (
-            f"🎬 <b>{esc_html(info['title'].title())}</b>\n"
-            f"🔊 <b>Audio:</b> <code>{esc_html(info['audio'])}</code>\n"
-            f"🎞 <b>Quality:</b> <code>{esc_html(info['quality'])}</code>\n\n"
-            f"👇 <b>Select Quality to Watch / Download:</b>"
+            f"⦿ <b>{esc_html(info['title'].title())}</b>\n"
+            f"<code>{divider}</code>\n"
+            f"🔊 <b>Audio :</b> {esc_html(info['audio'])}\n"
+            f"✨ <b>Quality :</b> {esc_html(info['quality'])}\n"
+            f"<code>{divider}</code>"
         )
+
+    if CHANNEL_TAG:
+        caption += f"\n<blockquote><b>JOIN ➩ {esc_html(CHANNEL_TAG)}</b></blockquote>"
 
     channel_kb = build_channel_keyboard(info["links"])
     preview_kb = {
