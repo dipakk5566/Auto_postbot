@@ -24,6 +24,8 @@ app = Client("auto_poster_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_
 PENDING_POSTS = {}
 DRAFT_BATCH = {}
 
+QUALITY_ORDER = {"480P": 1, "720P": 2, "1080P": 3, "2160P": 4, "4K": 5}
+
 
 async def tg_bot_api(method: str, payload: dict = None, photo_bytes: io.BytesIO = None):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
@@ -42,9 +44,28 @@ async def tg_bot_api(method: str, payload: dict = None, photo_bytes: io.BytesIO 
                 return await resp.json()
 
 
+def detect_series_tag(text: str):
+    # Checks S01E02 / S01 E02 / Season 1 Episode 2
+    se_match = re.search(r'\bS(\d{1,2})[\s\.\-_]*E(\d{1,3})\b', text, flags=re.IGNORECASE)
+    if not se_match:
+        se_match = re.search(r'\bSeason\s*(\d{1,2})[\s\.\-_]*Episode\s*(\d{1,3})\b', text, flags=re.IGNORECASE)
+    if se_match:
+        s_num = int(se_match.group(1))
+        e_num = int(se_match.group(2))
+        return f"S{s_num:02d}E{e_num:02d}", (s_num, e_num)
+
+    # Checks S01 / Season 1 (Combined Season Pack)
+    s_only = re.search(r'\b(?:S|Season\s*)(\d{1,2})\b', text, flags=re.IGNORECASE)
+    if s_only:
+        s_num = int(s_only.group(1))
+        return f"S{s_num:02d}", (s_num, 0)
+
+    return None, (0, 0)
+
+
 def extract_movie_details(raw_text: str):
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-    links_with_labels = []
+    links_with_sort = []
     seen_labels = set()
     title_source = ""
 
@@ -60,14 +81,53 @@ def extract_movie_details(raw_text: str):
                 break
 
         q_match = re.search(r'\b(480p|720p|1080p|2160p|4k)\b', context_line, flags=re.IGNORECASE)
-        label = q_match.group(1).upper() if q_match else (f"Link {idx + 1}" if len(all_urls) > 1 else "Watch / Download")
+        q_label = q_match.group(1).upper() if q_match else None
+        q_rank = QUALITY_ORDER.get(q_label, 99) if q_label else 99
+
+        series_tag, se_sort = detect_series_tag(context_line)
+
+        if series_tag and q_label:
+            label = f"{series_tag} • {q_label}"
+        elif series_tag:
+            label = series_tag
+        elif q_label:
+            label = q_label
+        else:
+            label = f"Link {idx + 1}" if len(all_urls) > 1 else "Watch / Download"
 
         if label not in seen_labels:
             seen_labels.add(label)
-            links_with_labels.append((label, link))
+            # Sort by Season -> Episode -> Quality (480P, 720P, 1080P, 4K)
+            links_with_sort.append((se_sort[0], se_sort[1], q_rank, label, link))
+
+    links_with_sort.sort(key=lambda item: (item[0], item[1], item[2]))
+    links_with_labels = [(item[3], item[4]) for item in links_with_sort]
 
     if not title_source:
         title_source = raw_text
+
+    # Overall series info for caption (only if Season/Episode exists)
+    all_se = re.findall(r'\bS(\d{1,2})[\s\.\-_]*E(\d{1,3})\b', raw_text, flags=re.IGNORECASE)
+    if not all_se:
+        all_se = re.findall(r'\bSeason\s*(\d{1,2})[\s\.\-_]*Episode\s*(\d{1,3})\b', raw_text, flags=re.IGNORECASE)
+
+    series_caption_line = None
+    if all_se:
+        seasons = sorted(set(int(s) for s, _ in all_se))
+        episodes = sorted(set(int(e) for _, e in all_se))
+        s_text = f"Season {seasons[0]}" if len(seasons) == 1 else f"Season {seasons[0]}-{seasons[-1]}"
+        if len(episodes) == 1:
+            series_caption_line = f"{s_text} • Episode {episodes[0]}"
+        else:
+            series_caption_line = f"{s_text} • Episodes {episodes[0]}-{episodes[-1]}"
+    else:
+        all_s = re.findall(r'\b(?:S|Season\s*)(\d{1,2})\b', raw_text, flags=re.IGNORECASE)
+        if all_s:
+            seasons = sorted(set(int(s) for s in all_s))
+            if len(seasons) == 1:
+                series_caption_line = f"Season {seasons[0]} (Complete)"
+            else:
+                series_caption_line = f"Season {seasons[0]}-{seasons[-1]}"
 
     clean_text = re.sub(r'https?://\S+', '', title_source)
     clean_text = re.sub(r'\.(mkv|mp4|avi|webm)', '', clean_text, flags=re.IGNORECASE)
@@ -80,7 +140,7 @@ def extract_movie_details(raw_text: str):
         title = clean_text.split(year)[0].strip()
     else:
         title = re.split(
-            r'\b(480p|720p|1080p|2160p|4k|hindi|english|tamil|telugu|dual|multi|dubbed|web|hdrip|cam|esubs)\b',
+            r'\b(s\d{1,2}|season|480p|720p|1080p|2160p|4k|hindi|english|tamil|telugu|dual|multi|dubbed|web|hdrip|cam|esubs)\b',
             clean_text,
             flags=re.IGNORECASE
         )[0].strip()
@@ -97,11 +157,13 @@ def extract_movie_details(raw_text: str):
 
     qualities = re.findall(r'\b(480p|720p|1080p|2160p|4k)\b', raw_text, flags=re.IGNORECASE)
     unique_qualities = list(dict.fromkeys([q.upper() if q.lower() == "4k" else q.lower() for q in qualities]))
+    unique_qualities.sort(key=lambda q: QUALITY_ORDER.get(q.upper(), 99))
     quality_str = " | ".join(unique_qualities) if unique_qualities else "HD"
 
     return {
         "title": title,
         "year": year,
+        "series_info": series_caption_line,
         "audio": audio_str,
         "quality": quality_str,
         "links": links_with_labels
@@ -171,14 +233,13 @@ def esc_html(text: str) -> str:
 
 
 def build_channel_keyboard(links):
-    # Row 1: Quality buttons (Blue: style="primary")
-    quality_row = [
-        {"text": f"📥 {label}", "url": url, "style": "success"}
+    # Vertical stack: Har quality / episode button apni alag row me neeche-neeche
+    rows = [
+        [{"text": f"📥 {label}", "url": url, "style": "success"}]
         for label, url in links
     ]
-    rows = [quality_row]
 
-    # Row 2: How to Open button (Green: style="success")
+    # Last Row: How to Open button
     if HOW_TO_OPEN_URL and HOW_TO_OPEN_URL.startswith("http") and "your_channel" not in HOW_TO_OPEN_URL:
         rows.append([
             {"text": "📖 How to Open / Download", "url": HOW_TO_OPEN_URL, "style": "primary"}
@@ -196,11 +257,13 @@ async def build_and_send_preview(client, message, combined_text: str, fallback_p
 
     tmdb = await fetch_tmdb_data(info["title"], info["year"])
     poster_bytes = None
+    series_line = f"📺 <b>Season:</b> <code>{esc_html(info['series_info'])}</code>\n" if info["series_info"] else ""
 
     if tmdb:
         caption = (
             f"🎬 <b>{esc_html(tmdb['title'])} ({esc_html(str(tmdb['year']))})</b>\n"
             f"⭐ <b>Rating:</b> <code>{tmdb['rating']}/10</code>\n"
+            f"{series_line}"
             f"🔊 <b>Audio:</b> <code>{esc_html(info['audio'])}</code>\n"
             f"🎞 <b>Quality:</b> <code>{esc_html(info['quality'])}</code>\n\n"
             f"📝 <b>Story:</b> <i>{esc_html(tmdb['overview'])}</i>\n\n"
@@ -210,6 +273,7 @@ async def build_and_send_preview(client, message, combined_text: str, fallback_p
     else:
         caption = (
             f"🎬 <b>{esc_html(info['title'].title())}</b>\n"
+            f"{series_line}"
             f"🔊 <b>Audio:</b> <code>{esc_html(info['audio'])}</code>\n"
             f"🎞 <b>Quality:</b> <code>{esc_html(info['quality'])}</code>\n\n"
             f"<blockquote><b>JOIN ➩ {esc_html(CHANNEL_TAG)}</b></blockquote>"
