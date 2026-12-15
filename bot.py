@@ -24,7 +24,7 @@ app = Client("auto_poster_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_
 PENDING_POSTS = {}
 DRAFT_BATCH = {}
 
-QUALITY_ORDER = {"480P": 1, "720P": 2, "1080P": 3, "2160P": 4, "4K": 5}
+QUALITY_ORDER = {"480p": 1, "720p": 2, "1080p": 3, "2160p": 4, "4K": 5}
 
 
 async def tg_bot_api(method: str, payload: dict = None, photo_bytes: io.BytesIO = None):
@@ -45,17 +45,16 @@ async def tg_bot_api(method: str, payload: dict = None, photo_bytes: io.BytesIO 
 
 
 def detect_series_tag(text: str):
-    # Checks S01E02 / S01 E02 / Season 1 Episode 2
-    se_match = re.search(r'\bS(\d{1,2})[\s\.\-_]*E(\d{1,3})\b', text, flags=re.IGNORECASE)
+    norm = re.sub(r'[_\.\-\[\]\(\)]+', ' ', text)
+    se_match = re.search(r'\bS(\d{1,2})\s*E(\d{1,3})\b', norm, flags=re.IGNORECASE)
     if not se_match:
-        se_match = re.search(r'\bSeason\s*(\d{1,2})[\s\.\-_]*Episode\s*(\d{1,3})\b', text, flags=re.IGNORECASE)
+        se_match = re.search(r'\bSeason\s*(\d{1,2})\s*Episode\s*(\d{1,3})\b', norm, flags=re.IGNORECASE)
     if se_match:
         s_num = int(se_match.group(1))
         e_num = int(se_match.group(2))
         return f"S{s_num:02d}E{e_num:02d}", (s_num, e_num)
 
-    # Checks S01 / Season 1 (Combined Season Pack)
-    s_only = re.search(r'\b(?:S|Season\s*)(\d{1,2})\b', text, flags=re.IGNORECASE)
+    s_only = re.search(r'\b(?:S|Season)\s*(\d{1,2})\b', norm, flags=re.IGNORECASE)
     if s_only:
         s_num = int(s_only.group(1))
         return f"S{s_num:02d}", (s_num, 0)
@@ -74,14 +73,22 @@ def extract_movie_details(raw_text: str):
         context_line = ""
         for i, line in enumerate(lines):
             if link in line:
-                prev_line = lines[i - 1] if i > 0 and "http" not in lines[i - 1] else ""
-                context_line = f"{prev_line} {line}"
-                if not title_source:
-                    title_source = prev_line if prev_line else line
+                # Look up to 2 previous non-URL lines (skipping "POWERD BY" lines)
+                prev_parts = []
+                for back in (1, 2):
+                    if i - back >= 0 and "http" not in lines[i - back]:
+                        cand = lines[i - back]
+                        if not re.search(r'powerd?\s*by', cand, flags=re.IGNORECASE):
+                            prev_parts.insert(0, cand)
+                prev_text = " ".join(prev_parts)
+                context_line = f"{prev_text} {line}"
+                if not title_source and prev_text:
+                    title_source = prev_text
                 break
 
-        q_match = re.search(r'\b(480p|720p|1080p|2160p|4k)\b', context_line, flags=re.IGNORECASE)
-        q_label = q_match.group(1).upper() if q_match else None
+        norm_context = re.sub(r'[_\.\-\[\]\(\)]+', ' ', context_line)
+        q_match = re.search(r'\b(480p|720p|1080p|2160p|4k)\b', norm_context, flags=re.IGNORECASE)
+        q_label = ("4K" if q_match.group(1).lower() == "4k" else q_match.group(1).lower()) if q_match else None
         q_rank = QUALITY_ORDER.get(q_label, 99) if q_label else 99
 
         series_tag, se_sort = detect_series_tag(context_line)
@@ -93,11 +100,10 @@ def extract_movie_details(raw_text: str):
         elif q_label:
             label = q_label
         else:
-            label = f"Link {idx + 1}" if len(all_urls) > 1 else "Watch / Download"
+            label = f"Link {idx + 1}" if len(all_urls) > 1 else ""
 
         if label not in seen_labels:
             seen_labels.add(label)
-            # Sort by Season -> Episode -> Quality (480P, 720P, 1080P, 4K)
             links_with_sort.append((se_sort[0], se_sort[1], q_rank, label, link))
 
     links_with_sort.sort(key=lambda item: (item[0], item[1], item[2]))
@@ -106,10 +112,12 @@ def extract_movie_details(raw_text: str):
     if not title_source:
         title_source = raw_text
 
+    norm_full = re.sub(r'[_\.\-\[\]\(\)]+', ' ', raw_text)
+
     # Overall series info for caption (only if Season/Episode exists)
-    all_se = re.findall(r'\bS(\d{1,2})[\s\.\-_]*E(\d{1,3})\b', raw_text, flags=re.IGNORECASE)
+    all_se = re.findall(r'\bS(\d{1,2})\s*E(\d{1,3})\b', norm_full, flags=re.IGNORECASE)
     if not all_se:
-        all_se = re.findall(r'\bSeason\s*(\d{1,2})[\s\.\-_]*Episode\s*(\d{1,3})\b', raw_text, flags=re.IGNORECASE)
+        all_se = re.findall(r'\bSeason\s*(\d{1,2})\s*Episode\s*(\d{1,3})\b', norm_full, flags=re.IGNORECASE)
 
     series_caption_line = None
     if all_se:
@@ -121,7 +129,7 @@ def extract_movie_details(raw_text: str):
         else:
             series_caption_line = f"{s_text} • Episodes {episodes[0]}-{episodes[-1]}"
     else:
-        all_s = re.findall(r'\b(?:S|Season\s*)(\d{1,2})\b', raw_text, flags=re.IGNORECASE)
+        all_s = re.findall(r'\b(?:S|Season)\s*(\d{1,2})\b', norm_full, flags=re.IGNORECASE)
         if all_s:
             seasons = sorted(set(int(s) for s in all_s))
             if len(seasons) == 1:
@@ -131,7 +139,8 @@ def extract_movie_details(raw_text: str):
 
     clean_text = re.sub(r'https?://\S+', '', title_source)
     clean_text = re.sub(r'\.(mkv|mp4|avi|webm)', '', clean_text, flags=re.IGNORECASE)
-    clean_text = re.sub(r'[\.\_\-\(\)\[\]]+', ' ', clean_text)
+    clean_text = re.sub(r'^(?:hub\s*\||powerd?\s*by\s*[^\w]*\[?[^\]]*\]?)', '', clean_text.strip(), flags=re.IGNORECASE)
+    clean_text = re.sub(r'[\:\|\.\_\-\(\)\[\]]+', ' ', clean_text).strip()
 
     year_match = re.search(r'\b(19\d{2}|20\d{2})\b', clean_text)
     year = year_match.group(1) if year_match else None
@@ -140,24 +149,24 @@ def extract_movie_details(raw_text: str):
         title = clean_text.split(year)[0].strip()
     else:
         title = re.split(
-            r'\b(s\d{1,2}|season|480p|720p|1080p|2160p|4k|hindi|english|tamil|telugu|dual|multi|dubbed|web|hdrip|cam|esubs)\b',
+            r'\b(s\d{1,2}|season|480p|720p|1080p|2160p|4k|hindi|english|tamil|telugu|dual|multi|dubbed|web|webrip|hdrip|cam|esubs)\b',
             clean_text,
             flags=re.IGNORECASE
         )[0].strip()
 
     audio_tags = []
-    if re.search(r'\bdual\s*audio\b', raw_text, re.IGNORECASE):
+    if re.search(r'\bdual\s*audio\b', norm_full, re.IGNORECASE):
         audio_tags.append("Dual Audio")
-    if re.search(r'\bmulti\s*audio\b', raw_text, re.IGNORECASE):
+    if re.search(r'\bmulti\s*audio\b', norm_full, re.IGNORECASE):
         audio_tags.append("Multi Audio")
     for lang in ["Hindi", "English", "Tamil", "Telugu", "Malayalam", "Kannada", "Bengali", "Korean", "Japanese"]:
-        if re.search(rf'\b{lang}\b', raw_text, re.IGNORECASE):
+        if re.search(rf'\b{lang}\b', norm_full, re.IGNORECASE):
             audio_tags.append(lang)
     audio_str = " + ".join(dict.fromkeys(audio_tags)) if audio_tags else "Original"
 
-    qualities = re.findall(r'\b(480p|720p|1080p|2160p|4k)\b', raw_text, flags=re.IGNORECASE)
-    unique_qualities = list(dict.fromkeys([q.upper() if q.lower() == "4k" else q.lower() for q in qualities]))
-    unique_qualities.sort(key=lambda q: QUALITY_ORDER.get(q.upper(), 99))
+    qualities = re.findall(r'\b(480p|720p|1080p|2160p|4k)\b', norm_full, flags=re.IGNORECASE)
+    unique_qualities = list(dict.fromkeys(["4K" if q.lower() == "4k" else q.lower() for q in qualities]))
+    unique_qualities.sort(key=lambda q: QUALITY_ORDER.get(q, 99))
     quality_str = " | ".join(unique_qualities) if unique_qualities else "HD"
 
     return {
@@ -233,11 +242,11 @@ def esc_html(text: str) -> str:
 
 
 def build_channel_keyboard(links):
-    # Vertical stack: Har quality / episode button apni alag row me neeche-neeche
-    rows = [
-        [{"text": f"📥 {label}", "url": url, "style": "success"}]
-        for label, url in links
-    ]
+    # Har button par: Download / Watch 📥 720p (ya S01E01 • 720p)
+    rows = []
+    for label, url in links:
+        btn_text = f"Download / Watch 📥 {label}".strip() if label else "Download / Watch 📥"
+        rows.append([{"text": btn_text, "url": url, "style": "success"}])
 
     # Last Row: How to Open button
     if HOW_TO_OPEN_URL and HOW_TO_OPEN_URL.startswith("http") and "your_channel" not in HOW_TO_OPEN_URL:
