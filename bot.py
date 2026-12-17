@@ -57,7 +57,7 @@ def detect_series_tag(text: str):
     s_only = re.search(r'\b(?:S|Season)\s*(\d{1,2})\b', norm, flags=re.IGNORECASE)
     if s_only:
         s_num = int(s_only.group(1))
-        return f"S{s_num:02d}", (s_num, 0)
+        return f"Season {s_num}", (s_num, 0)
 
     return None, (0, 0)
 
@@ -93,17 +93,20 @@ def extract_movie_details(raw_text: str):
 
         series_tag, se_sort = detect_series_tag(context_line)
 
-        if series_tag and q_label:
-            label = f"{series_tag} • {q_label}"
-        elif series_tag:
-            label = series_tag
+        if series_tag:
+            if len(all_urls) > 1 and q_label and any(s[0] == series_tag for s in seen_labels):
+                label = f"{series_tag} • {q_label}"
+            else:
+                label = series_tag
+        elif len(all_urls) == 1:
+            label = ""
         elif q_label:
             label = q_label
         else:
-            label = f"Link {idx + 1}" if len(all_urls) > 1 else ""
+            label = f"Link {idx + 1}"
 
-        if label not in seen_labels:
-            seen_labels.add(label)
+        if (label, link) not in seen_labels:
+            seen_labels.add((label, link))
             links_with_sort.append((se_sort[0], se_sort[1], q_rank, label, link))
 
     links_with_sort.sort(key=lambda item: (item[0], item[1], item[2]))
@@ -242,10 +245,15 @@ def esc_html(text: str) -> str:
 
 
 def build_channel_keyboard(links):
-    # Har button par: Download / Watch 📥 720p (ya S01E01 • 720p)
+    # Single movie: "📥 𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗 / 𝗪𝗔𝗧𝗖𝗛 🍿"
+    # Series: "📥 𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗 / 𝗪𝗔𝗧𝗖𝗛 🍿 • Season 1" (ya S01E01)
+    # Multi-quality movie: "📥 𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗 / 𝗪𝗔𝗧𝗖𝗛 🍿 • 720p"
     rows = []
     for label, url in links:
-        btn_text = f"Download / Watch 📥 {label}".strip() if label else "Download / Watch 📥"
+        if label:
+            btn_text = f"📥 𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗 / 𝗪𝗔𝗧𝗖𝗛 🍿 • {label}"
+        else:
+            btn_text = "📥 𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗 / 𝗪𝗔𝗧𝗖𝗛 🍿"
         rows.append([{"text": btn_text, "url": url, "style": "success"}])
 
     # Last Row: How to Open button
