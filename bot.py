@@ -73,14 +73,16 @@ def extract_movie_details(raw_text: str):
         context_line = ""
         for i, line in enumerate(lines):
             if link in line:
-                # Look up to 2 previous non-URL lines (skipping "POWERD BY" lines)
-                prev_parts = []
-                for back in (1, 2):
-                    if i - back >= 0 and "http" not in lines[i - back]:
+                # FIX 1: Sirf immediate previous non-URL line lo (taaki pichli file ki quality mix na ho)
+                prev_text = ""
+                for back in range(1, 3):
+                    if i - back >= 0:
                         cand = lines[i - back]
+                        if "http" in cand:
+                            break
                         if not re.search(r'powerd?\s*by', cand, flags=re.IGNORECASE):
-                            prev_parts.insert(0, cand)
-                prev_text = " ".join(prev_parts)
+                            prev_text = cand
+                            break
                 context_line = f"{prev_text} {line}"
                 if not title_source and prev_text:
                     title_source = prev_text
@@ -142,6 +144,8 @@ def extract_movie_details(raw_text: str):
 
     clean_text = re.sub(r'https?://\S+', '', title_source)
     clean_text = re.sub(r'\.(mkv|mp4|avi|webm)', '', clean_text, flags=re.IGNORECASE)
+    # FIX 2: Emoji / "FILENAME:" prefix hatana taaki TMDB poster sahi mile
+    clean_text = re.sub(r'^.*?\bfile\s*name\s*[:\-]?\s*', '', clean_text.strip(), flags=re.IGNORECASE)
     clean_text = re.sub(r'^(?:hub\s*\||powerd?\s*by\s*[^\w]*\[?[^\]]*\]?)', '', clean_text.strip(), flags=re.IGNORECASE)
     clean_text = re.sub(r'[\:\|\.\_\-\(\)\[\]]+', ' ', clean_text).strip()
 
