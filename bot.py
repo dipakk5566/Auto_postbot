@@ -73,7 +73,6 @@ def extract_movie_details(raw_text: str):
         context_line = ""
         for i, line in enumerate(lines):
             if link in line:
-                # FIX 1: Sirf immediate previous non-URL line lo (taaki pichli file ki quality mix na ho)
                 prev_text = ""
                 for back in range(1, 3):
                     if i - back >= 0:
@@ -119,7 +118,6 @@ def extract_movie_details(raw_text: str):
 
     norm_full = re.sub(r'[_\.\-\[\]\(\)]+', ' ', raw_text)
 
-    # Overall series info for caption (only if Season/Episode exists)
     all_se = re.findall(r'\bS(\d{1,2})\s*E(\d{1,3})\b', norm_full, flags=re.IGNORECASE)
     if not all_se:
         all_se = re.findall(r'\bSeason\s*(\d{1,2})\s*Episode\s*(\d{1,3})\b', norm_full, flags=re.IGNORECASE)
@@ -144,7 +142,6 @@ def extract_movie_details(raw_text: str):
 
     clean_text = re.sub(r'https?://\S+', '', title_source)
     clean_text = re.sub(r'\.(mkv|mp4|avi|webm)', '', clean_text, flags=re.IGNORECASE)
-    # FIX 2: Emoji / "FILENAME:" prefix hatana taaki TMDB poster sahi mile
     clean_text = re.sub(r'^.*?\bfile\s*name\s*[:\-]?\s*', '', clean_text.strip(), flags=re.IGNORECASE)
     clean_text = re.sub(r'^(?:hub\s*\||powerd?\s*by\s*[^\w]*\[?[^\]]*\]?)', '', clean_text.strip(), flags=re.IGNORECASE)
     clean_text = re.sub(r'[\:\|\.\_\-\(\)\[\]]+', ' ', clean_text).strip()
@@ -232,8 +229,8 @@ async def fetch_tmdb_data(title: str, year: str = None):
             release_date = chosen.get("release_date") or chosen.get("first_air_date") or year or "N/A"
             rating = round(chosen.get("vote_average", 0), 1)
             overview = chosen.get("overview", "")
-            if len(overview) > 220:
-                overview = overview[:217] + "..."
+            if len(overview) > 320:
+                overview = overview[:317] + "..."
 
             return {
                 "title": movie_title,
@@ -249,21 +246,17 @@ def esc_html(text: str) -> str:
 
 
 def build_channel_keyboard(links):
-    # Single movie: "📥 𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗 / 𝗪𝗔𝗧𝗖𝗛 🍿"
-    # Series: "📥 𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗 / 𝗪𝗔𝗧𝗖𝗛 🍿 • Season 1" (ya S01E01)
-    # Multi-quality movie: "📥 𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗 / 𝗪𝗔𝗧𝗖𝗛 🍿 • 720p"
     rows = []
     for label, url in links:
         if label:
-            btn_text = f"📥 𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗 / 𝗪𝗔𝗧𝗖𝗛 🍿 • {label}"
+            btn_text = f"▸ ᴡᴀᴛᴄʜ | ᴅᴏᴡɴʟᴏᴀᴅ ▾ • {label}"
         else:
-            btn_text = "📥 𝗗𝗢𝗪𝗡𝗟𝗢𝗔𝗗 / 𝗪𝗔𝗧𝗖𝗛 🍿"
+            btn_text = "▸ ᴡᴀᴛᴄʜ | ᴅᴏᴡɴʟᴏᴀᴅ ▾"
         rows.append([{"text": btn_text, "url": url, "style": "success"}])
 
-    # Last Row: How to Open button
     if HOW_TO_OPEN_URL and HOW_TO_OPEN_URL.startswith("http") and "your_channel" not in HOW_TO_OPEN_URL:
         rows.append([
-            {"text": "📖 How to Open / Download", "url": HOW_TO_OPEN_URL, "style": "primary"}
+            {"text": "📖 ʜᴏᴡ ᴛᴏ ᴏᴘᴇɴ / ᴅᴏᴡɴʟᴏᴀᴅ", "url": HOW_TO_OPEN_URL, "style": "primary"}
         ])
 
     return {"inline_keyboard": rows}
@@ -278,26 +271,32 @@ async def build_and_send_preview(client, message, combined_text: str, fallback_p
 
     tmdb = await fetch_tmdb_data(info["title"], info["year"])
     poster_bytes = None
-    series_line = f"📺 <b>Season:</b> <code>{esc_html(info['series_info'])}</code>\n" if info["series_info"] else ""
+    series_line = f"▸ <b>ꜱᴇᴀꜱᴏɴ :</b> {esc_html(info['series_info'])}\n" if info["series_info"] else ""
 
     if tmdb:
+        story_block = (
+            f"\n<blockquote expandable><b>ꜱᴛᴏʀʏ :</b> {esc_html(tmdb['overview'])}</blockquote>\n"
+            if tmdb.get("overview")
+            else "\n"
+        )
         caption = (
             f"🎬 <b>{esc_html(tmdb['title'])} ({esc_html(str(tmdb['year']))})</b>\n"
-            f"⭐ <b>Rating:</b> <code>{tmdb['rating']}/10</code>\n"
+            f"━━━━━━━━━━━━━━\n"
+            f"▸ <b>ʀᴀᴛɪɴɢ :</b> {tmdb['rating']}/10  |  <b>Qᴜᴀʟɪᴛʏ :</b> {esc_html(info['quality'])}\n"
             f"{series_line}"
-            f"🔊 <b>Audio:</b> <code>{esc_html(info['audio'])}</code>\n"
-            f"🎞 <b>Quality:</b> <code>{esc_html(info['quality'])}</code>\n\n"
-            f"📝 <b>Story:</b> <i>{esc_html(tmdb['overview'])}</i>\n\n"
-            f"<blockquote><b>JOIN ➩ {esc_html(CHANNEL_TAG)}</b></blockquote>"
+            f"▸ <b>ᴀᴜᴅɪᴏ :</b> {esc_html(info['audio'])}\n"
+            f"{story_block}"
+            f"\n◈ <b>ᴊᴏɪɴ ▸ {esc_html(CHANNEL_TAG)}</b>"
         )
         poster_bytes = await download_image(tmdb["poster_url"])
     else:
         caption = (
             f"🎬 <b>{esc_html(info['title'].title())}</b>\n"
+            f"━━━━━━━━━━━━━━\n"
+            f"▸ <b>Qᴜᴀʟɪᴛʏ :</b> {esc_html(info['quality'])}\n"
             f"{series_line}"
-            f"🔊 <b>Audio:</b> <code>{esc_html(info['audio'])}</code>\n"
-            f"🎞 <b>Quality:</b> <code>{esc_html(info['quality'])}</code>\n\n"
-            f"<blockquote><b>JOIN ➩ {esc_html(CHANNEL_TAG)}</b></blockquote>"
+            f"▸ <b>ᴀᴜᴅɪᴏ :</b> {esc_html(info['audio'])}\n"
+            f"\n◈ <b>ᴊᴏɪɴ ▸ {esc_html(CHANNEL_TAG)}</b>"
         )
 
     channel_kb = build_channel_keyboard(info["links"])
