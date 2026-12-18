@@ -223,8 +223,14 @@ async def fetch_tmdb_data(title: str, year: str = None):
                         chosen = item
                         break
 
+            backdrop_path = chosen.get("backdrop_path")
             poster_path = chosen.get("poster_path")
-            poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path else None
+            if backdrop_path:
+                poster_url = f"https://image.tmdb.org/t/p/w780{backdrop_path}"
+            elif poster_path:
+                poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}"
+            else:
+                poster_url = None
             movie_title = chosen.get("title") or chosen.get("name") or title
             release_date = chosen.get("release_date") or chosen.get("first_air_date") or year or "N/A"
             rating = round(chosen.get("vote_average", 0), 1)
