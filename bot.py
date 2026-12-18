@@ -275,16 +275,16 @@ async def build_and_send_preview(client, message, combined_text: str, fallback_p
 
     if tmdb:
         story_block = (
-            f"\n<blockquote expandable><b>ꜱᴛᴏʀʏ :</b> {esc_html(tmdb['overview'])}</blockquote>\n"
+            f"\n<blockquote expandable><b>📝ꜱᴛᴏʀʏ :</b> {esc_html(tmdb['overview'])}</blockquote>\n"
             if tmdb.get("overview")
             else "\n"
         )
         caption = (
             f"🎬 <b>{esc_html(tmdb['title'])} ({esc_html(str(tmdb['year']))})</b>\n"
             f"━━━━━━━━━━━━━━\n"
-            f"▸ <b>ʀᴀᴛɪɴɢ :</b> {tmdb['rating']}/10  |  <b>Qᴜᴀʟɪᴛʏ :</b> {esc_html(info['quality'])}\n"
+            f"▸ <b>ʀᴀᴛɪɴɢ :</b> {tmdb['rating']}/10  |  <b>ᴀᴜᴅɪᴏ :</b> {esc_html(info['audio'])}\n"
             f"{series_line}"
-            f"▸ <b>ᴀᴜᴅɪᴏ :</b> {esc_html(info['audio'])}\n"
+            f"▸ <b>Qᴜᴀʟɪᴛʏ :</b> {esc_html(info['quality'])}\n"
             f"{story_block}"
             f"\n◈ <b>ᴊᴏɪɴ ▸ {esc_html(CHANNEL_TAG)}</b>"
         )
