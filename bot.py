@@ -26,6 +26,18 @@ DRAFT_BATCH = {}
 
 QUALITY_ORDER = {"480p": 1, "720p": 2, "1080p": 3, "2160p": 4, "4K": 5}
 
+LANG_MAP = {
+    "hindi": "hi",
+    "telugu": "te",
+    "tamil": "ta",
+    "malayalam": "ml",
+    "kannada": "kn",
+    "bengali": "bn",
+    "korean": "ko",
+    "japanese": "ja",
+    "english": "en",
+}
+
 
 async def tg_bot_api(method: str, payload: dict = None, photo_bytes: io.BytesIO = None):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
@@ -63,12 +75,16 @@ def detect_series_tag(text: str):
 
 
 def extract_movie_details(raw_text: str):
+    # Direct TMDB URL detect karein (movie ya tv)
+    tmdb_url_match = re.search(r'themoviedb\.org/(movie|tv)/(\d+)', raw_text, flags=re.IGNORECASE)
+    direct_tmdb = (tmdb_url_match.group(1).lower(), tmdb_url_match.group(2)) if tmdb_url_match else None
+
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
     links_with_sort = []
     seen_labels = set()
     title_source = ""
 
-    all_urls = re.findall(r'(https?://\S+)', raw_text)
+    all_urls = [u for u in re.findall(r'(https?://\S+)', raw_text) if "themoviedb.org" not in u.lower()]
     for idx, link in enumerate(all_urls):
         context_line = ""
         for i, line in enumerate(lines):
@@ -146,14 +162,19 @@ def extract_movie_details(raw_text: str):
     clean_text = re.sub(r'^(?:hub\s*\||powerd?\s*by\s*[^\w]*\[?[^\]]*\]?)', '', clean_text.strip(), flags=re.IGNORECASE)
     clean_text = re.sub(r'[\:\|\.\_\-\(\)\[\]]+', ' ', clean_text).strip()
 
-    year_match = re.search(r'\b(19\d{2}|20\d{2})\b', clean_text)
-    year = year_match.group(1) if year_match else None
+    # Sirf valid release years (1900-2027) ko year maano taaki 2099/2049 title me hi rahe
+    all_years = re.findall(r'\b(19\d{2}|20\d{2})\b', clean_text)
+    year = None
+    for y in reversed(all_years):
+        if int(y) <= 2027:
+            year = y
+            break
 
     if year:
         title = clean_text.split(year)[0].strip()
     else:
         title = re.split(
-            r'\b(s\d{1,2}|season|480p|720p|1080p|2160p|4k|hindi|english|tamil|telugu|dual|multi|dubbed|web|webrip|hdrip|cam|esubs)\b',
+            r'\b(s\d{1,2}|season|ep|episode|480p|720p|1080p|2160p|4k|hindi|english|tamil|telugu|dual|multi|dubbed|web|webrip|hdrip|cam|esubs)\b',
             clean_text,
             flags=re.IGNORECASE
         )[0].strip()
@@ -163,9 +184,15 @@ def extract_movie_details(raw_text: str):
         audio_tags.append("Dual Audio")
     if re.search(r'\bmulti\s*audio\b', norm_full, re.IGNORECASE):
         audio_tags.append("Multi Audio")
-    for lang in ["Hindi", "English", "Tamil", "Telugu", "Malayalam", "Kannada", "Bengali", "Korean", "Japanese"]:
+    preferred_langs = []
+    for lang, code in LANG_MAP.items():
         if re.search(rf'\b{lang}\b', norm_full, re.IGNORECASE):
-            audio_tags.append(lang)
+            audio_tags.append(lang.capitalize())
+            preferred_langs.append(code)
+    if re.search(r'\bsouth\b', norm_full, re.IGNORECASE):
+        for code in ("te", "ta", "ml", "kn", "hi"):
+            if code not in preferred_langs:
+                preferred_langs.append(code)
     audio_str = " + ".join(dict.fromkeys(audio_tags)) if audio_tags else "Original"
 
     qualities = re.findall(r'\b(480p|720p|1080p|2160p|4k)\b', norm_full, flags=re.IGNORECASE)
@@ -179,7 +206,9 @@ def extract_movie_details(raw_text: str):
         "series_info": series_caption_line,
         "audio": audio_str,
         "quality": quality_str,
-        "links": links_with_labels
+        "links": links_with_labels,
+        "preferred_langs": preferred_langs,
+        "direct_tmdb": direct_tmdb,
     }
 
 
@@ -199,89 +228,113 @@ async def download_image(url: str):
     return None
 
 
-async def fetch_tmdb_data(title: str, year: str = None):
-    async with aiohttp.ClientSession() as session:
-        chosen = None
+def format_tmdb_item(item: dict, fallback_title: str, fallback_year: str = None):
+    backdrop_path = item.get("backdrop_path")
+    poster_path = item.get("poster_path")
+    if backdrop_path:
+        poster_url = f"https://image.tmdb.org/t/p/w780{backdrop_path}"
+    elif poster_path:
+        poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}"
+    else:
+        poster_url = None
 
-        # 1. Pehle /search/movie try karein EXACT primary_release_year ke saath
+    movie_title = item.get("title") or item.get("name") or fallback_title
+    release_date = item.get("release_date") or item.get("first_air_date") or fallback_year or "N/A"
+    rating = round(item.get("vote_average", 0), 1)
+    overview = item.get("overview", "")
+    if len(overview) > 320:
+        overview = overview[:317] + "..."
+
+    return {
+        "id": item.get("id"),
+        "media_type": item.get("media_type") or ("tv" if item.get("first_air_date") and not item.get("release_date") else "movie"),
+        "title": movie_title,
+        "year": release_date[:4] if len(release_date) >= 4 else release_date,
+        "lang": (item.get("original_language") or "??").upper(),
+        "rating": rating,
+        "overview": overview,
+        "poster_url": poster_url,
+    }
+
+
+async def fetch_tmdb_by_id(media_type: str, tmdb_id: str):
+    url = f"https://api.themoviedb.org/3/{media_type}/{tmdb_id}"
+    params = {"api_key": TMDB_API_KEY}
+    async with aiohttp.ClientSession() as session:
+        async with session.get(url, params=params) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                data["media_type"] = media_type
+                return format_tmdb_item(data, data.get("title") or data.get("name") or "Unknown")
+    return None
+
+
+async def fetch_tmdb_candidates(title: str, year: str = None, preferred_langs: list = None):
+    preferred_langs = preferred_langs or []
+    candidates = []
+    seen = set()
+
+    def add_items(items, mtype):
+        for it in items:
+            if it.get("media_type") == "person":
+                continue
+            mid = it.get("id")
+            if not mid or (mtype, mid) in seen:
+                continue
+            seen.add((mtype, mid))
+            it["media_type"] = mtype
+            candidates.append(it)
+
+    async with aiohttp.ClientSession() as session:
+        # 1. Exact primary_release_year movie search
         if year:
-            movie_url = "https://api.themoviedb.org/3/search/movie"
-            params = {
+            async with session.get("https://api.themoviedb.org/3/search/movie", params={
                 "api_key": TMDB_API_KEY,
                 "query": title,
                 "primary_release_year": year,
-                "include_adult": "false"
-            }
-            async with session.get(movie_url, params=params) as resp:
+                "include_adult": "false",
+            }) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    results = data.get("results", [])
-                    for item in results:
-                        release = item.get("release_date") or ""
-                        if release.startswith(year):
-                            chosen = item
-                            break
+                    exact = [i for i in data.get("results", []) if (i.get("release_date") or "").startswith(year)]
+                    add_items(exact, "movie")
 
-        # 2. Agar movie me na mile, tab /search/tv check karein (web series ke liye)
-        if not chosen and year:
-            tv_url = "https://api.themoviedb.org/3/search/tv"
-            params = {
+            # 2. Exact first_air_date_year TV search
+            async with session.get("https://api.themoviedb.org/3/search/tv", params={
                 "api_key": TMDB_API_KEY,
                 "query": title,
                 "first_air_date_year": year,
-                "include_adult": "false"
-            }
-            async with session.get(tv_url, params=params) as resp:
+                "include_adult": "false",
+            }) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    results = data.get("results", [])
-                    for item in results:
-                        release = item.get("first_air_date") or ""
-                        if release.startswith(year):
-                            chosen = item
-                            break
+                    exact = [i for i in data.get("results", []) if (i.get("first_air_date") or "").startswith(year)]
+                    add_items(exact, "tv")
 
-        # 3. Agar year diya hi nahi tha, tab /search/multi use karein
-        if not chosen and not year:
-            search_url = "https://api.themoviedb.org/3/search/multi"
-            params = {
-                "api_key": TMDB_API_KEY,
-                "query": title,
-                "include_adult": "false"
-            }
-            async with session.get(search_url, params=params) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    results = data.get("results", [])
-                    if results:
-                        chosen = results[0]
+        # 3. General multi search fallback (change movie button ke liye bhi options milte rahenge)
+        async with session.get("https://api.themoviedb.org/3/search/multi", params={
+            "api_key": TMDB_API_KEY,
+            "query": title,
+            "include_adult": "false",
+        }) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                for it in data.get("results", []):
+                    mt = it.get("media_type")
+                    if mt in ("movie", "tv"):
+                        add_items([it], mt)
 
-        if not chosen:
-            return None
+    # Smart ranking: exact year -> preferred original language -> popularity
+    def sort_key(it):
+        rel = it.get("release_date") or it.get("first_air_date") or ""
+        year_match = 1 if (year and rel.startswith(year)) else 0
+        lang_match = 1 if (it.get("original_language") in preferred_langs) else 0
+        # Agar "Hindi" audio hai to 'hi' ko extra priority do
+        hi_bonus = 1 if ("hi" in preferred_langs and it.get("original_language") == "hi") else 0
+        return (year_match, lang_match, hi_bonus, it.get("popularity", 0))
 
-        backdrop_path = chosen.get("backdrop_path")
-        poster_path = chosen.get("poster_path")
-        if backdrop_path:
-            poster_url = f"https://image.tmdb.org/t/p/w780{backdrop_path}"
-        elif poster_path:
-            poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}"
-        else:
-            poster_url = None
-
-        movie_title = chosen.get("title") or chosen.get("name") or title
-        release_date = chosen.get("release_date") or chosen.get("first_air_date") or year or "N/A"
-        rating = round(chosen.get("vote_average", 0), 1)
-        overview = chosen.get("overview", "")
-        if len(overview) > 320:
-            overview = overview[:317] + "..."
-
-        return {
-            "title": movie_title,
-            "year": release_date[:4] if len(release_date) >= 4 else release_date,
-            "rating": rating,
-            "overview": overview,
-            "poster_url": poster_url
-        }
+    candidates.sort(key=sort_key, reverse=True)
+    return [format_tmdb_item(it, title, year) for it in candidates[:5]]
 
 
 def esc_html(text: str) -> str:
@@ -305,24 +358,15 @@ def build_channel_keyboard(links):
     return {"inline_keyboard": rows}
 
 
-async def build_and_send_preview(client, message, combined_text: str, fallback_photo_id: str = None):
-    status_msg = await message.reply_text("⏳ **Poster aur details fetch ho rahi hain...**")
-
-    info = extract_movie_details(combined_text)
-    if not info["links"]:
-        return await status_msg.edit_text("❌ Forward kiye message me koi valid link nahi mila.")
-
-    tmdb = await fetch_tmdb_data(info["title"], info["year"])
-    poster_bytes = None
+def build_caption(info: dict, tmdb: dict = None):
     series_line = f"▸ <b>ꜱᴇᴀꜱᴏɴ :</b> {esc_html(info['series_info'])}\n" if info["series_info"] else ""
-
     if tmdb:
         story_block = (
             f"\n<blockquote expandable><b>📝ꜱᴛᴏʀʏ :</b> {esc_html(tmdb['overview'])}</blockquote>\n"
             if tmdb.get("overview")
             else "\n"
         )
-        caption = (
+        return (
             f"🎬 <b>{esc_html(tmdb['title'])} ({esc_html(str(tmdb['year']))})</b>\n"
             f"━━━━━━━━━━━━━━\n"
             f"▸ <b>ʀᴀᴛɪɴɢ :</b> {tmdb['rating']}/10  |  <b>ᴀᴜᴅɪᴏ :</b> {esc_html(info['audio'])}\n"
@@ -331,58 +375,92 @@ async def build_and_send_preview(client, message, combined_text: str, fallback_p
             f"{story_block}"
             f"\n◈ <b>ᴊᴏɪɴ ▸ {esc_html(CHANNEL_TAG)}</b>"
         )
-        poster_bytes = await download_image(tmdb["poster_url"])
-    else:
-        caption = (
-            f"🎬 <b>{esc_html(info['title'].title())}</b>\n"
-            f"━━━━━━━━━━━━━━\n"
-            f"▸ <b>Qᴜᴀʟɪᴛʏ :</b> {esc_html(info['quality'])}\n"
-            f"{series_line}"
-            f"▸ <b>ᴀᴜᴅɪᴏ :</b> {esc_html(info['audio'])}\n"
-            f"\n◈ <b>ᴊᴏɪɴ ▸ {esc_html(CHANNEL_TAG)}</b>"
-        )
+    return (
+        f"🎬 <b>{esc_html(info['title'].title())}</b>\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"▸ <b>Qᴜᴀʟɪᴛʏ :</b> {esc_html(info['quality'])}\n"
+        f"{series_line}"
+        f"▸ <b>ᴀᴜᴅɪᴏ :</b> {esc_html(info['audio'])}\n"
+        f"\n◈ <b>ᴊᴏɪɴ ▸ {esc_html(CHANNEL_TAG)}</b>"
+    )
 
+
+def build_preview_keyboard(channel_kb: dict, has_alternatives: bool):
+    rows = list(channel_kb["inline_keyboard"])
+    if has_alternatives:
+        rows.append([{"text": "🔄 Change Movie", "callback_data": "choose_movie"}])
+    rows.append([
+        {"text": "✅ Post to Channel", "callback_data": "confirm_post", "style": "success"},
+        {"text": "❌ Cancel", "callback_data": "cancel_post", "style": "danger"},
+    ])
+    return {"inline_keyboard": rows}
+
+
+async def send_preview_message(chat_id: int, info: dict, tmdb: dict, candidates: list, fallback_photo_id: str = None):
+    caption = build_caption(info, tmdb)
     channel_kb = build_channel_keyboard(info["links"])
-    preview_kb = {
-        "inline_keyboard": channel_kb["inline_keyboard"] + [[
-            {"text": "✅ Post to Channel", "callback_data": "confirm_post", "style": "success"},
-            {"text": "❌ Cancel", "callback_data": "cancel_post", "style": "danger"}
-        ]]
-    }
+    preview_kb = build_preview_keyboard(channel_kb, len(candidates) > 1)
 
+    poster_bytes = await download_image(tmdb["poster_url"]) if tmdb else None
     saved_file_id = fallback_photo_id
+
     if poster_bytes:
         res = await tg_bot_api("sendPhoto", {
-            "chat_id": message.chat.id,
+            "chat_id": chat_id,
             "caption": caption,
             "parse_mode": "HTML",
-            "reply_markup": preview_kb
+            "reply_markup": preview_kb,
         }, photo_bytes=poster_bytes)
         if res.get("ok"):
             saved_file_id = res["result"]["photo"][-1]["file_id"]
     elif fallback_photo_id:
         await tg_bot_api("sendPhoto", {
-            "chat_id": message.chat.id,
+            "chat_id": chat_id,
             "photo": fallback_photo_id,
             "caption": caption,
             "parse_mode": "HTML",
-            "reply_markup": preview_kb
+            "reply_markup": preview_kb,
         })
     else:
         await tg_bot_api("sendMessage", {
-            "chat_id": message.chat.id,
+            "chat_id": chat_id,
             "text": caption,
             "parse_mode": "HTML",
             "reply_markup": preview_kb,
-            "disable_web_page_preview": True
+            "disable_web_page_preview": True,
         })
 
     PENDING_POSTS[ADMIN_ID] = {
         "photo_id": saved_file_id,
+        "fallback_photo_id": fallback_photo_id,
         "caption": caption,
         "kb": channel_kb,
-        "title": tmdb["title"] if tmdb else info["title"]
+        "title": tmdb["title"] if tmdb else info["title"],
+        "info": info,
+        "candidates": candidates,
     }
+
+
+async def build_and_send_preview(client, message, combined_text: str, fallback_photo_id: str = None):
+    status_msg = await message.reply_text("⏳ **Poster aur details fetch ho rahi hain...**")
+
+    info = extract_movie_details(combined_text)
+    if not info["links"]:
+        return await status_msg.edit_text("❌ Forward kiye message me koi valid link nahi mila.")
+
+    candidates = []
+    tmdb = None
+    if info["direct_tmdb"]:
+        mtype, mid = info["direct_tmdb"]
+        tmdb = await fetch_tmdb_by_id(mtype, mid)
+        if tmdb:
+            candidates = [tmdb]
+    else:
+        candidates = await fetch_tmdb_candidates(info["title"], info["year"], info["preferred_langs"])
+        if candidates:
+            tmdb = candidates[0]
+
+    await send_preview_message(message.chat.id, info, tmdb, candidates, fallback_photo_id)
     await status_msg.delete()
 
 
@@ -391,7 +469,8 @@ async def start_cmd(client, message):
     await message.reply_text(
         "👋 **Auto-Poster Pro Ready!**\n\n"
         "• **Single Quality:** FileUp bot se message direct forward karein.\n"
-        "• **Multi-Quality (480p/720p/1080p):** Pehle `/batch` likhein, teeno messages forward karein, aur `/done` bhejein."
+        "• **Multi-Quality (480p/720p/1080p):** Pehle `/batch` likhein, teeno messages forward karein, aur `/done` bhejein.\n"
+        "• **Exact Movie Guarantee:** Message me TMDB link bhi saath bhej sakte hain (e.g. `themoviedb.org/movie/12345`)."
     )
 
 
@@ -436,6 +515,56 @@ async def handle_callbacks(client, callback_query):
         await callback_query.message.delete()
         return await callback_query.answer("❌ Post cancel kar diya gaya.", show_alert=False)
 
+    if data == "choose_movie":
+        post = PENDING_POSTS.get(ADMIN_ID)
+        if not post or not post.get("candidates"):
+            return await callback_query.answer("⚠️ Koi aur option nahi mila.", show_alert=True)
+        rows = []
+        for idx, c in enumerate(post["candidates"]):
+            label = f"{c['title']} ({c['year']}) • {c['lang']}"
+            if len(label) > 60:
+                label = label[:57] + "..."
+            rows.append([{"text": label, "callback_data": f"pick_movie:{idx}"}])
+        rows.append([{"text": "⬅️ Back", "callback_data": "back_preview"}])
+        await tg_bot_api("editMessageReplyMarkup", {
+            "chat_id": callback_query.message.chat.id,
+            "message_id": callback_query.message.id,
+            "reply_markup": {"inline_keyboard": rows},
+        })
+        return await callback_query.answer("Sahi movie select karein 👇", show_alert=False)
+
+    if data == "back_preview":
+        post = PENDING_POSTS.get(ADMIN_ID)
+        if not post:
+            return await callback_query.answer("⚠️ Preview expire ho gaya hai.", show_alert=True)
+        preview_kb = build_preview_keyboard(post["kb"], len(post.get("candidates", [])) > 1)
+        await tg_bot_api("editMessageReplyMarkup", {
+            "chat_id": callback_query.message.chat.id,
+            "message_id": callback_query.message.id,
+            "reply_markup": preview_kb,
+        })
+        return await callback_query.answer()
+
+    if data.startswith("pick_movie:"):
+        post = PENDING_POSTS.get(ADMIN_ID)
+        if not post:
+            return await callback_query.answer("⚠️ Preview expire ho gaya hai.", show_alert=True)
+        idx = int(data.split(":")[1])
+        candidates = post.get("candidates", [])
+        if idx >= len(candidates):
+            return await callback_query.answer("⚠️ Invalid option.", show_alert=True)
+        selected = candidates[idx]
+        await callback_query.answer(f"✅ Switched to {selected['title']} ({selected['year']})", show_alert=False)
+        await callback_query.message.delete()
+        await send_preview_message(
+            callback_query.message.chat.id,
+            post["info"],
+            selected,
+            candidates,
+            post.get("fallback_photo_id"),
+        )
+        return
+
     if data == "confirm_post":
         post = PENDING_POSTS.pop(ADMIN_ID, None)
         if not post:
@@ -447,7 +576,7 @@ async def handle_callbacks(client, callback_query):
                 "photo": post["photo_id"],
                 "caption": post["caption"],
                 "parse_mode": "HTML",
-                "reply_markup": post["kb"]
+                "reply_markup": post["kb"],
             })
         else:
             res = await tg_bot_api("sendMessage", {
@@ -455,14 +584,14 @@ async def handle_callbacks(client, callback_query):
                 "text": post["caption"],
                 "parse_mode": "HTML",
                 "reply_markup": post["kb"],
-                "disable_web_page_preview": True
+                "disable_web_page_preview": True,
             })
 
         if res.get("ok"):
             await tg_bot_api("editMessageReplyMarkup", {
                 "chat_id": callback_query.message.chat.id,
                 "message_id": callback_query.message.id,
-                "reply_markup": post["kb"]
+                "reply_markup": post["kb"],
             })
             await callback_query.answer("✅ Channel me post ho gaya!", show_alert=False)
             await callback_query.message.reply_text(f"✅ **Channel me publish ho gaya:** `{post['title']}`")
