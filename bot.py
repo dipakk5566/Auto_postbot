@@ -203,24 +203,46 @@ async def fetch_tmdb_data(title: str, year: str = None):
     async with aiohttp.ClientSession() as session:
         chosen = None
 
-        # 1. Pehle /search/movie try karein exact year ke saath
+        # 1. Pehle /search/movie try karein EXACT primary_release_year ke saath
         if year:
             movie_url = "https://api.themoviedb.org/3/search/movie"
             params = {
                 "api_key": TMDB_API_KEY,
                 "query": title,
-                "year": year,
+                "primary_release_year": year,
                 "include_adult": "false"
             }
             async with session.get(movie_url, params=params) as resp:
                 if resp.status == 200:
                     data = await resp.json()
                     results = data.get("results", [])
-                    if results:
-                        chosen = results[0]
+                    for item in results:
+                        release = item.get("release_date") or ""
+                        if release.startswith(year):
+                            chosen = item
+                            break
 
-        # 2. Agar exact year wali movie na mile, tab /search/multi try karein
-        if not chosen:
+        # 2. Agar movie me na mile, tab /search/tv check karein (web series ke liye)
+        if not chosen and year:
+            tv_url = "https://api.themoviedb.org/3/search/tv"
+            params = {
+                "api_key": TMDB_API_KEY,
+                "query": title,
+                "first_air_date_year": year,
+                "include_adult": "false"
+            }
+            async with session.get(tv_url, params=params) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    results = data.get("results", [])
+                    for item in results:
+                        release = item.get("first_air_date") or ""
+                        if release.startswith(year):
+                            chosen = item
+                            break
+
+        # 3. Agar year diya hi nahi tha, tab /search/multi use karein
+        if not chosen and not year:
             search_url = "https://api.themoviedb.org/3/search/multi"
             params = {
                 "api_key": TMDB_API_KEY,
@@ -228,24 +250,14 @@ async def fetch_tmdb_data(title: str, year: str = None):
                 "include_adult": "false"
             }
             async with session.get(search_url, params=params) as resp:
-                if resp.status != 200:
-                    return None
-                data = await resp.json()
-                results = data.get("results", [])
-                if not results:
-                    return None
+                if resp.status == 200:
+                    data = await resp.json()
+                    results = data.get("results", [])
+                    if results:
+                        chosen = results[0]
 
-                if year:
-                    for item in results:
-                        release = item.get("release_date") or item.get("first_air_date") or ""
-                        if release.startswith(year):
-                            chosen = item
-                            break
-                    # Agar year diya hai aur match nahi hua, toh galat purani movie mat dikhao!
-                    if not chosen:
-                        return None
-                else:
-                    chosen = results[0]
+        if not chosen:
+            return None
 
         backdrop_path = chosen.get("backdrop_path")
         poster_path = chosen.get("poster_path")
