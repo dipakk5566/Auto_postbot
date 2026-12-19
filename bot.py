@@ -200,51 +200,76 @@ async def download_image(url: str):
 
 
 async def fetch_tmdb_data(title: str, year: str = None):
-    search_url = "https://api.themoviedb.org/3/search/multi"
-    params = {
-        "api_key": TMDB_API_KEY,
-        "query": title,
-        "include_adult": "false"
-    }
     async with aiohttp.ClientSession() as session:
-        async with session.get(search_url, params=params) as resp:
-            if resp.status != 200:
-                return None
-            data = await resp.json()
-            results = data.get("results", [])
-            if not results:
-                return None
+        chosen = None
 
-            chosen = results[0]
-            if year:
-                for item in results:
-                    release = item.get("release_date") or item.get("first_air_date") or ""
-                    if release.startswith(year):
-                        chosen = item
-                        break
-
-            backdrop_path = chosen.get("backdrop_path")
-            poster_path = chosen.get("poster_path")
-            if backdrop_path:
-                poster_url = f"https://image.tmdb.org/t/p/w780{backdrop_path}"
-            elif poster_path:
-                poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}"
-            else:
-                poster_url = None
-            movie_title = chosen.get("title") or chosen.get("name") or title
-            release_date = chosen.get("release_date") or chosen.get("first_air_date") or year or "N/A"
-            rating = round(chosen.get("vote_average", 0), 1)
-            overview = chosen.get("overview", "")
-            if len(overview) > 320:
-                overview = overview[:317] + "..."
-
-            return {
-                "title": movie_title,
-                "year": release_date[:4] if len(release_date) >= 4 else release_date,
-                "rating": rating,
-                "overview": overview,
-                "poster_url": poster_url
+        # 1. Pehle /search/movie try karein exact year ke saath
+        if year:
+            movie_url = "https://api.themoviedb.org/3/search/movie"
+            params = {
+                "api_key": TMDB_API_KEY,
+                "query": title,
+                "year": year,
+                "include_adult": "false"
             }
+            async with session.get(movie_url, params=params) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    results = data.get("results", [])
+                    if results:
+                        chosen = results[0]
+
+        # 2. Agar exact year wali movie na mile, tab /search/multi try karein
+        if not chosen:
+            search_url = "https://api.themoviedb.org/3/search/multi"
+            params = {
+                "api_key": TMDB_API_KEY,
+                "query": title,
+                "include_adult": "false"
+            }
+            async with session.get(search_url, params=params) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json()
+                results = data.get("results", [])
+                if not results:
+                    return None
+
+                if year:
+                    for item in results:
+                        release = item.get("release_date") or item.get("first_air_date") or ""
+                        if release.startswith(year):
+                            chosen = item
+                            break
+                    # Agar year diya hai aur match nahi hua, toh galat purani movie mat dikhao!
+                    if not chosen:
+                        return None
+                else:
+                    chosen = results[0]
+
+        backdrop_path = chosen.get("backdrop_path")
+        poster_path = chosen.get("poster_path")
+        if backdrop_path:
+            poster_url = f"https://image.tmdb.org/t/p/w780{backdrop_path}"
+        elif poster_path:
+            poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}"
+        else:
+            poster_url = None
+
+        movie_title = chosen.get("title") or chosen.get("name") or title
+        release_date = chosen.get("release_date") or chosen.get("first_air_date") or year or "N/A"
+        rating = round(chosen.get("vote_average", 0), 1)
+        overview = chosen.get("overview", "")
+        if len(overview) > 320:
+            overview = overview[:317] + "..."
+
+        return {
+            "title": movie_title,
+            "year": release_date[:4] if len(release_date) >= 4 else release_date,
+            "rating": rating,
+            "overview": overview,
+            "poster_url": poster_url
+        }
 
 
 def esc_html(text: str) -> str:
