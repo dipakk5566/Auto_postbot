@@ -26,6 +26,15 @@ DRAFT_BATCH = {}
 
 QUALITY_ORDER = {"480p": 1, "720p": 2, "1080p": 3, "2160p": 4, "4K": 5}
 
+# Chhote superscript quality labels
+QUALITY_SUP = {
+    "480p": "⁴⁸⁰ᵖ",
+    "720p": "⁷²⁰ᵖ",
+    "1080p": "¹⁰⁸⁰ᵖ",
+    "2160p": "²¹⁶⁰ᵖ",
+    "4K": "⁴ᴷ",
+}
+
 LANG_MAP = {
     "hindi": "hi",
     "telugu": "te",
@@ -80,12 +89,16 @@ def extract_movie_details(raw_text: str):
     direct_tmdb = (tmdb_url_match.group(1).lower(), tmdb_url_match.group(2)) if tmdb_url_match else None
 
     lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-    links_with_sort = []
-    seen_labels = set()
+    raw_entries = []
+    seen_links = set()
     title_source = ""
 
     all_urls = [u for u in re.findall(r'(https?://\S+)', raw_text) if "themoviedb.org" not in u.lower()]
     for idx, link in enumerate(all_urls):
+        if link in seen_links:
+            continue
+        seen_links.add(link)
+
         context_line = ""
         for i, line in enumerate(lines):
             if link in line:
@@ -109,25 +122,48 @@ def extract_movie_details(raw_text: str):
         q_rank = QUALITY_ORDER.get(q_label, 99) if q_label else 99
 
         series_tag, se_sort = detect_series_tag(context_line)
+        raw_entries.append({
+            "s": se_sort[0],
+            "e": se_sort[1],
+            "q_rank": q_rank,
+            "q_label": q_label,
+            "series_tag": series_tag,
+            "link": link,
+            "idx": idx,
+        })
 
-        if series_tag:
-            if len(all_urls) > 1 and q_label and any(s[0] == series_tag for s in seen_labels):
-                label = f"{series_tag} • {q_label}"
+    # Sort by Season -> Episode -> Quality
+    raw_entries.sort(key=lambda item: (item["s"], item["e"], item["q_rank"], item["idx"]))
+
+    # Count occurrences of each series tag so ALL qualities of a season get superscript quality
+    tag_counts = {}
+    for entry in raw_entries:
+        if entry["series_tag"]:
+            tag_counts[entry["series_tag"]] = tag_counts.get(entry["series_tag"], 0) + 1
+
+    links_with_labels = []
+    total_links = len(raw_entries)
+    for entry in raw_entries:
+        st = entry["series_tag"]
+        ql = entry["q_label"]
+        q_sup = QUALITY_SUP.get(ql, ql) if ql else ""
+
+        if st:
+            # Web series button (no Watch | Download prefix)
+            if tag_counts[st] > 1 and ql:
+                btn_text = f"{st} {q_sup}"
             else:
-                label = series_tag
-        elif len(all_urls) == 1:
-            label = ""
-        elif q_label:
-            label = q_label
+                btn_text = st
         else:
-            label = f"Link {idx + 1}"
+            # Movie button
+            if total_links == 1:
+                btn_text = "▸ ᴡᴀᴛᴄʜ | ᴅᴏᴡɴʟᴏᴀᴅ ▾"
+            elif ql:
+                btn_text = f"▸ ᴡᴀᴛᴄʜ | ᴅᴏᴡɴʟᴏᴀᴅ ▾ {q_sup}"
+            else:
+                btn_text = f"▸ ᴡᴀᴛᴄʜ | ᴅᴏᴡɴʟᴏᴀᴅ ▾ {entry['idx'] + 1}"
 
-        if (label, link) not in seen_labels:
-            seen_labels.add((label, link))
-            links_with_sort.append((se_sort[0], se_sort[1], q_rank, label, link))
-
-    links_with_sort.sort(key=lambda item: (item[0], item[1], item[2]))
-    links_with_labels = [(item[3], item[4]) for item in links_with_sort]
+        links_with_labels.append((btn_text, entry["link"]))
 
     if not title_source:
         title_source = raw_text
@@ -311,7 +347,7 @@ async def fetch_tmdb_candidates(title: str, year: str = None, preferred_langs: l
                     exact = [i for i in data.get("results", []) if (i.get("first_air_date") or "").startswith(year)]
                     add_items(exact, "tv")
 
-        # 3. General multi search fallback (change movie button ke liye bhi options milte rahenge)
+        # 3. General multi search fallback
         async with session.get("https://api.themoviedb.org/3/search/multi", params={
             "api_key": TMDB_API_KEY,
             "query": title,
@@ -324,12 +360,10 @@ async def fetch_tmdb_candidates(title: str, year: str = None, preferred_langs: l
                     if mt in ("movie", "tv"):
                         add_items([it], mt)
 
-    # Smart ranking: exact year -> preferred original language -> popularity
     def sort_key(it):
         rel = it.get("release_date") or it.get("first_air_date") or ""
         year_match = 1 if (year and rel.startswith(year)) else 0
         lang_match = 1 if (it.get("original_language") in preferred_langs) else 0
-        # Agar "Hindi" audio hai to 'hi' ko extra priority do
         hi_bonus = 1 if ("hi" in preferred_langs and it.get("original_language") == "hi") else 0
         return (year_match, lang_match, hi_bonus, it.get("popularity", 0))
 
@@ -343,11 +377,7 @@ def esc_html(text: str) -> str:
 
 def build_channel_keyboard(links):
     rows = []
-    for label, url in links:
-        if label:
-            btn_text = f"▸ ᴡᴀᴛᴄʜ | ᴅᴏᴡɴʟᴏᴀᴅ ▾ • {label}"
-        else:
-            btn_text = "▸ ᴡᴀᴛᴄʜ | ᴅᴏᴡɴʟᴏᴀᴅ ▾"
+    for btn_text, url in links:
         rows.append([{"text": btn_text, "url": url, "style": "success"}])
 
     if HOW_TO_OPEN_URL and HOW_TO_OPEN_URL.startswith("http") and "your_channel" not in HOW_TO_OPEN_URL:
