@@ -12,6 +12,7 @@ API_ID = int(os.environ.get("API_ID"))
 API_HASH = os.environ.get("API_HASH")
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 TMDB_API_KEY = os.environ.get("TMDB_API_KEY")
+OMDB_API_KEY = os.environ.get("OMDB_API_KEY", "").strip()
 CHANNEL_ID = int(os.environ.get("CHANNEL_ID"))
 ADMIN_ID = int(os.environ.get("ADMIN_ID"))
 
@@ -264,6 +265,18 @@ async def download_image(url: str):
     return None
 
 
+def format_runtime(minutes: int) -> str:
+    if not minutes or minutes <= 0:
+        return ""
+    h = minutes // 60
+    m = minutes % 60
+    if h and m:
+        return f"{h}h {m}m"
+    if h:
+        return f"{h}h"
+    return f"{m}m"
+
+
 def format_tmdb_item(item: dict, fallback_title: str, fallback_year: str = None):
     backdrop_path = item.get("backdrop_path")
     poster_path = item.get("poster_path")
@@ -290,7 +303,69 @@ def format_tmdb_item(item: dict, fallback_title: str, fallback_year: str = None)
         "rating": rating,
         "overview": overview,
         "poster_url": poster_url,
+        "genres": "",
+        "runtime": "",
+        "imdb_id": None,
     }
+
+
+async def enrich_with_details_and_imdb(tmdb: dict):
+    """TMDB se Genre, Runtime aur imdb_id fetch karke OMDb se asli IMDb rating laata hai."""
+    if not tmdb or not tmdb.get("id"):
+        return tmdb
+
+    mtype = tmdb.get("media_type", "movie")
+    tid = tmdb["id"]
+    url = f"https://api.themoviedb.org/3/{mtype}/{tid}"
+    params = {
+        "api_key": TMDB_API_KEY,
+        "append_to_response": "external_ids",
+    }
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url, params=params, timeout=15) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+
+                    # Genres (max 3 taaki line short aur clean rahe)
+                    genres_list = [g.get("name") for g in data.get("genres", []) if g.get("name")]
+                    if genres_list:
+                        tmdb["genres"] = ", ".join(genres_list[:3])
+
+                    # Runtime
+                    runtime_min = data.get("runtime")
+                    if not runtime_min and data.get("episode_run_time"):
+                        runtime_min = data["episode_run_time"][0]
+                    if runtime_min:
+                        tmdb["runtime"] = format_runtime(int(runtime_min))
+
+                    # IMDb ID
+                    imdb_id = data.get("imdb_id") or (data.get("external_ids") or {}).get("imdb_id")
+                    tmdb["imdb_id"] = imdb_id
+
+            # OMDb API se asli IMDb rating
+            if OMDB_API_KEY and tmdb.get("imdb_id"):
+                omdb_url = "https://www.omdbapi.com/"
+                omdb_params = {"i": tmdb["imdb_id"], "apikey": OMDB_API_KEY}
+                async with session.get(omdb_url, params=omdb_params, timeout=10) as resp:
+                    if resp.status == 200:
+                        omdb_data = await resp.json()
+                        if omdb_data.get("Response") == "True":
+                            imdb_rating = omdb_data.get("imdbRating")
+                            if imdb_rating and imdb_rating != "N/A":
+                                tmdb["rating"] = imdb_rating
+                            # Agar TMDB me runtime missing ho to OMDb runtime le lo
+                            if not tmdb.get("runtime"):
+                                omdb_rt = omdb_data.get("Runtime")
+                                if omdb_rt and omdb_rt != "N/A":
+                                    m = re.search(r'(\d+)', omdb_rt)
+                                    if m:
+                                        tmdb["runtime"] = format_runtime(int(m.group(1)))
+    except Exception:
+        pass
+
+    return tmdb
 
 
 async def fetch_tmdb_by_id(media_type: str, tmdb_id: str):
@@ -391,6 +466,14 @@ def build_channel_keyboard(links):
 def build_caption(info: dict, tmdb: dict = None):
     series_line = f"▸ <b>ꜱᴇᴀꜱᴏɴ :</b> {esc_html(info['series_info'])}\n" if info["series_info"] else ""
     if tmdb:
+        # Short Genre & Runtime line
+        meta_parts = []
+        if tmdb.get("genres"):
+            meta_parts.append(esc_html(tmdb["genres"]))
+        if tmdb.get("runtime"):
+            meta_parts.append(esc_html(tmdb["runtime"]))
+        genre_line = f"▸ <b>ɢᴇɴʀᴇ :</b> {'  |  '.join(meta_parts)}\n" if meta_parts else ""
+
         story_block = (
             f"\n<blockquote expandable><b>📝ꜱᴛᴏʀʏ :</b> {esc_html(tmdb['overview'])}</blockquote>\n"
             if tmdb.get("overview")
@@ -399,7 +482,8 @@ def build_caption(info: dict, tmdb: dict = None):
         return (
             f"🎬 <b>{esc_html(tmdb['title'])} ({esc_html(str(tmdb['year']))})</b>\n"
             f"━━━━━━━━━━━━━━\n"
-            f"▸ <b>ʀᴀᴛɪɴɢ :</b> {tmdb['rating']}/10  |  <b>ᴀᴜᴅɪᴏ :</b> {esc_html(info['audio'])}\n"
+            f"▸ <b>ʀᴀᴛɪɴɢ :</b> {esc_html(str(tmdb['rating']))}/10  |  <b>ᴀᴜᴅɪᴏ :</b> {esc_html(info['audio'])}\n"
+            f"{genre_line}"
             f"{series_line}"
             f"▸ <b>Qᴜᴀʟɪᴛʏ :</b> {esc_html(info['quality'])}\n"
             f"{story_block}"
@@ -427,6 +511,9 @@ def build_preview_keyboard(channel_kb: dict, has_alternatives: bool):
 
 
 async def send_preview_message(chat_id: int, info: dict, tmdb: dict, candidates: list, fallback_photo_id: str = None):
+    if tmdb:
+        tmdb = await enrich_with_details_and_imdb(tmdb)
+
     caption = build_caption(info, tmdb)
     channel_kb = build_channel_keyboard(info["links"])
     preview_kb = build_preview_keyboard(channel_kb, len(candidates) > 1)
