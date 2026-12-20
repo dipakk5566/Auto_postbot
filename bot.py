@@ -68,6 +68,22 @@ async def tg_bot_api(method: str, payload: dict = None, photo_bytes: io.BytesIO 
 
 def detect_series_tag(text: str):
     norm = re.sub(r'[_\.\-\[\]\(\)]+', ' ', text)
+
+    # 1. Episode range format: "EP 001-014", "Ep 1 to 14", "S01 Ep 1-4"
+    range_match = re.search(
+        r'\b(?:S(\d{1,2})\s*)?(?:EP|E|Episodes?)\s*(\d{1,4})\s*(?:-|to)\s*(\d{1,4})\b',
+        text,
+        flags=re.IGNORECASE
+    )
+    if range_match:
+        s_num = int(range_match.group(1)) if range_match.group(1) else 0
+        e_start = int(range_match.group(2))
+        e_end = int(range_match.group(3))
+        if s_num:
+            return f"S{s_num:02d} • Ep {e_start}-{e_end}", (s_num, e_start)
+        return f"Ep {e_start}-{e_end}", (0, e_start)
+
+    # 2. Single S01E01 ya Season 1 Episode 1
     se_match = re.search(r'\bS(\d{1,2})\s*E(\d{1,3})\b', norm, flags=re.IGNORECASE)
     if not se_match:
         se_match = re.search(r'\bSeason\s*(\d{1,2})\s*Episode\s*(\d{1,3})\b', norm, flags=re.IGNORECASE)
@@ -76,6 +92,13 @@ def detect_series_tag(text: str):
         e_num = int(se_match.group(2))
         return f"S{s_num:02d}E{e_num:02d}", (s_num, e_num)
 
+    # 3. Single Episode bina season ke: "EP 15"
+    e_only = re.search(r'\b(?:EP|Episode)\s*(\d{1,4})\b', norm, flags=re.IGNORECASE)
+    if e_only:
+        e_num = int(e_only.group(1))
+        return f"Ep {e_num}", (0, e_num)
+
+    # 4. Sirf Season: "S01" ya "Season 1"
     s_only = re.search(r'\b(?:S|Season)\s*(\d{1,2})\b', norm, flags=re.IGNORECASE)
     if s_only:
         s_num = int(s_only.group(1))
@@ -136,7 +159,7 @@ def extract_movie_details(raw_text: str):
     # Sort by Season -> Episode -> Quality
     raw_entries.sort(key=lambda item: (item["s"], item["e"], item["q_rank"], item["idx"]))
 
-    # Count occurrences of each series tag so ALL qualities of a season get superscript quality
+    # Count occurrences of each series tag so ALL qualities of a season/range get superscript quality
     tag_counts = {}
     for entry in raw_entries:
         if entry["series_tag"]:
